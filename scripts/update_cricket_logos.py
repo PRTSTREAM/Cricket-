@@ -285,7 +285,7 @@ def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
 
 
 def draw_cricket_badge(draw: ImageDraw.ImageDraw, canvas: Image.Image, cx: int, cy: int, size: int):
-    r = int(size * 0.185)
+    r = int(size * 0.165)
     ring_pad = 10
     draw.ellipse(
         (cx - r - ring_pad, cy - r - ring_pad, cx + r + ring_pad, cy + r + ring_pad),
@@ -298,14 +298,14 @@ def draw_cricket_badge(draw: ImageDraw.ImageDraw, canvas: Image.Image, cx: int, 
         width=8,
     )
 
-    sticker = _draw_bat_and_ball_sticker(int(size * 0.64))
+    sticker = _draw_bat_and_ball_sticker(int(size * 0.58))
     sx = cx - sticker.width // 2
-    sy = cy - sticker.height // 2 + int(size * 0.015)
+    sy = cy - sticker.height // 2 + int(size * 0.012)
     canvas.paste(sticker, (sx, sy), sticker)
 
-    pill_w, pill_h = int(size * 0.42), int(size * 0.080)
+    pill_w, pill_h = int(size * 0.44), int(size * 0.082)
     px0 = cx - pill_w // 2
-    py0 = cy + r + int(size * 0.068)
+    py0 = cy + r + int(size * 0.055)
     draw.rounded_rectangle(
         (px0, py0, px0 + pill_w, py0 + pill_h),
         radius=pill_h // 2,
@@ -345,65 +345,92 @@ def draw_cricket_badge(draw: ImageDraw.ImageDraw, canvas: Image.Image, cx: int, 
     )
 
 
-def _format_single_line_vs(title: str) -> tuple[str, str | None, str]:
+def _split_vs_lines(title: str, max_single_line_chars: int = 20) -> list[tuple[str, str | None, str]]:
     clean = re.sub(r"\s+", " ", title).strip().upper()
     m = re.match(r"^(.+?)\s+(?:VS\.?|V|-|–|—|@)\s+(.+)$", clean)
-    if m:
-        return m.group(1).strip(), "VS", m.group(2).strip()
-    return clean, None, ""
+    if not m:
+        return [(clean, None, "")]
+    left, right = m.group(1).strip(), m.group(2).strip()
+    if len(f"{left} VS {right}") <= max_single_line_chars:
+        return [(left, "VS", right)]
+    return [(left, None, ""), ("VS", None, right)]
 
 
 def build_fallback_title_card(title: str, out_file: str, size: int = 1024):
     canvas = make_radial_bg(size)
     draw = ImageDraw.Draw(canvas)
 
-    pad = int(size * 0.048)
+    pad = int(size * 0.045)
     draw.rounded_rectangle(
         (pad, pad, size - pad, size - pad),
         radius=48,
-        outline=(214, 184, 112, 210),
+        outline=(214, 184, 112, 220),
         width=5,
     )
 
-    draw_cricket_badge(draw, canvas, size // 2, int(size * 0.36), size)
+    draw_cricket_badge(draw, canvas, size // 2, int(size * 0.30), size)
 
-    left, vs_tok, right = _format_single_line_vs(title)
+    lines = _split_vs_lines(title, max_single_line_chars=20)
     max_w = int(size * 0.88)
-    base_y = int(size * 0.80)
 
-    if vs_tok:
-        gap = int(size * 0.024)
-        sample_text = f"{left}  {vs_tok}  {right}"
-        font, _ = fit_text_width(draw, sample_text, max_w, start_size=50, min_size=22)
+    if len(lines) == 1:
+        left, vs_tok, right = lines[0]
+        base_y = int(size * 0.82)
+        if vs_tok:
+            gap = int(size * 0.022)
+            font, _ = fit_text_width(draw, f"{left}  {vs_tok}  {right}", max_w, start_size=68, min_size=36)
+            b_l = draw.textbbox((0, 0), left, font=font)
+            b_v = draw.textbbox((0, 0), vs_tok, font=font)
+            b_r = draw.textbbox((0, 0), right, font=font)
+            w_l, w_v, w_r = b_l[2] - b_l[0], b_v[2] - b_v[0], b_r[2] - b_r[0]
+            x = (size - (w_l + gap + w_v + gap + w_r)) // 2
+            y = base_y - (b_l[3] - b_l[1]) // 2
 
-        b_left = draw.textbbox((0, 0), left, font=font)
-        b_vs = draw.textbbox((0, 0), vs_tok, font=font)
-        b_right = draw.textbbox((0, 0), right, font=font)
+            draw.text((x + 4, y + 5), left, fill=(8, 16, 32, 210), font=font)
+            draw.text((x, y), left, fill=(250, 252, 255, 255), font=font)
 
-        w_left = b_left[2] - b_left[0]
-        w_vs = b_vs[2] - b_vs[0]
-        w_right = b_right[2] - b_right[0]
-        total_w = w_left + gap + w_vs + gap + w_right
+            vx = x + w_l + gap
+            draw.text((vx + 3, y + 4), vs_tok, fill=(8, 16, 32, 210), font=font)
+            draw.text((vx, y), vs_tok, fill=(255, 206, 26, 255), font=font)
 
-        x = (size - total_w) // 2
-        y = base_y - (b_left[3] - b_left[1]) // 2
-
-        draw.text((x + 3, y + 4), left, fill=(8, 16, 32, 190), font=font)
-        draw.text((x, y), left, fill=(248, 250, 255, 255), font=font)
-
-        vx = x + w_left + gap
-        draw.text((vx + 2, y + 3), vs_tok, fill=(8, 16, 32, 190), font=font)
-        draw.text((vx, y), vs_tok, fill=(242, 194, 62, 255), font=font)
-
-        rx = vx + w_vs + gap
-        draw.text((rx + 3, y + 4), right, fill=(8, 16, 32, 190), font=font)
-        draw.text((rx, y), right, fill=(248, 250, 255, 255), font=font)
+            rx = vx + w_v + gap
+            draw.text((rx + 4, y + 5), right, fill=(8, 16, 32, 210), font=font)
+            draw.text((rx, y), right, fill=(250, 252, 255, 255), font=font)
+        else:
+            font, bbox = fit_text_width(draw, left, max_w, start_size=76, min_size=38)
+            x = (size - (bbox[2] - bbox[0])) // 2
+            y = base_y - (bbox[3] - bbox[1]) // 2
+            draw.text((x + 4, y + 5), left, fill=(8, 16, 32, 210), font=font)
+            draw.text((x, y), left, fill=(250, 252, 255, 255), font=font)
     else:
-        font, bbox = fit_text_width(draw, left, max_w, start_size=54, min_size=22)
-        x = (size - (bbox[2] - bbox[0])) // 2
-        y = base_y - (bbox[3] - bbox[1]) // 2
-        draw.text((x + 3, y + 4), left, fill=(8, 16, 32, 190), font=font)
-        draw.text((x, y), left, fill=(248, 250, 255, 255), font=font)
+        top_txt = lines[0][0]
+        bot_txt = lines[1][2]
+        font_top, b_top = fit_text_width(draw, top_txt, max_w, start_size=84, min_size=44)
+        font_bot, b_bot = fit_text_width(draw, bot_txt, max_w, start_size=78, min_size=42)
+
+        y1 = int(size * 0.72)
+        y2 = int(size * 0.84)
+
+        x1 = (size - (b_top[2] - b_top[0])) // 2
+        draw.text((x1 + 4, y1 + 5), top_txt, fill=(8, 16, 32, 210), font=font_top)
+        draw.text((x1, y1), top_txt, fill=(250, 252, 255, 255), font=font_top)
+
+        if bot_txt.startswith("VS "):
+            vs_part = "VS "
+            team_part = bot_txt[3:]
+            b_vs = draw.textbbox((0, 0), vs_part, font=font_bot)
+            b_tm = draw.textbbox((0, 0), team_part, font=font_bot)
+            total_w = (b_vs[2] - b_vs[0]) + (b_tm[2] - b_tm[0])
+            x2 = (size - total_w) // 2
+            draw.text((x2 + 3, y2 + 4), "VS", fill=(8, 16, 32, 210), font=font_bot)
+            draw.text((x2, y2), "VS", fill=(255, 206, 26, 255), font=font_bot)
+            tx = x2 + (b_vs[2] - b_vs[0])
+            draw.text((tx + 4, y2 + 5), team_part, fill=(8, 16, 32, 210), font=font_bot)
+            draw.text((tx, y2), team_part, fill=(250, 252, 255, 255), font=font_bot)
+        else:
+            x2 = (size - (b_bot[2] - b_bot[0])) // 2
+            draw.text((x2 + 4, y2 + 5), bot_txt, fill=(8, 16, 32, 210), font=font_bot)
+            draw.text((x2, y2), bot_txt, fill=(250, 252, 255, 255), font=font_bot)
 
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     canvas.save(out_file)
