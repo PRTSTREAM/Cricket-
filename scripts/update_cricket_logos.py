@@ -1,9 +1,10 @@
 import io
+import math
 import os
 import re
 import urllib.parse
 import requests
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 M3U_URL = "https://raw.githubusercontent.com/poonamchouhan54/Livesx/main/combined_events.m3u"
 OUTPUT_M3U = "combined_events.m3u"
@@ -13,27 +14,36 @@ RAW_BASE = os.environ.get(
     "RAW_LOGO_BASE",
     "https://raw.githubusercontent.com/poonamchouhan54/Livesx/main/logos",
 )
-
-# true = sirf wahi channels rakho jinka cricket logo replace hua
-# false = baaki channels bhi rakho, sirf cricket wale ka logo update hoga
 ONLY_CRICKET_CHANNELS = os.environ.get("ONLY_CRICKET_CHANNELS", "true").lower() == "true"
 
-COUNTRY_TO_ISO = {
-    "india": "in", "ind": "in",
-    "sri lanka": "lk", "srilanka": "lk", "sl": "lk",
-    "australia": "au", "aus": "au",
-    "england": "gb", "eng": "gb",
-    "pakistan": "pk", "pak": "pk",
-    "new zealand": "nz", "nz": "nz",
-    "south africa": "za", "sa": "za",
-    "bangladesh": "bd", "ban": "bd",
-    "afghanistan": "af", "afg": "af",
-    "zimbabwe": "zw", "zim": "zw",
-    "ireland": "ie", "ire": "ie",
-    "west indies": "jm", "wi": "jm",
-    "nepal": "np", "uae": "ae", "oman": "om",
-    "scotland": "gb", "netherlands": "nl", "namibia": "na",
+COUNTRY_META = {
+    "india": ("in", "INDIA"), "ind": ("in", "INDIA"),
+    "sri lanka": ("lk", "SRI LANKA"), "srilanka": ("lk", "SRI LANKA"), "sl": ("lk", "SRI LANKA"),
+    "australia": ("au", "AUSTRALIA"), "aus": ("au", "AUSTRALIA"),
+    "england": ("gb", "ENGLAND"), "eng": ("gb", "ENGLAND"),
+    "pakistan": ("pk", "PAKISTAN"), "pak": ("pk", "PAKISTAN"),
+    "new zealand": ("nz", "NEW ZEALAND"), "nz": ("nz", "NEW ZEALAND"),
+    "south africa": ("za", "SOUTH AFRICA"), "sa": ("za", "SOUTH AFRICA"),
+    "bangladesh": ("bd", "BANGLADESH"), "ban": ("bd", "BANGLADESH"),
+    "afghanistan": ("af", "AFGHANISTAN"), "afg": ("af", "AFGHANISTAN"),
+    "zimbabwe": ("zw", "ZIMBABWE"), "zim": ("zw", "ZIMBABWE"),
+    "ireland": ("ie", "IRELAND"), "ire": ("ie", "IRELAND"),
+    "west indies": ("jm", "WEST INDIES"), "wi": ("jm", "WEST INDIES"),
+    "nepal": ("np", "NEPAL"), "uae": ("ae", "UAE"), "oman": ("om", "OMAN"),
+    "scotland": ("gb", "SCOTLAND"), "netherlands": ("nl", "NETHERLANDS"), "namibia": ("na", "NAMIBIA"),
 }
+
+FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+]
+
+def load_bold_font(size: int) -> ImageFont.ImageFont:
+    for path in FONT_CANDIDATES:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size=size)
+    return ImageFont.load_default()
 
 def extract_teams(title: str):
     cleaned = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", title)
@@ -54,16 +64,36 @@ def extract_teams(title: str):
     t2 = re.sub(r"\s+", " ", m.group(2)).strip().lower()
     return t1, t2
 
-def to_iso(team: str):
-    if team in COUNTRY_TO_ISO:
-        return COUNTRY_TO_ISO[team]
+def resolve_team(team: str):
+    if team in COUNTRY_META:
+        return COUNTRY_META[team]
     parts = team.split()
     for size in (2, 1):
         if len(parts) >= size:
             key = " ".join(parts[-size:])
-            if key in COUNTRY_TO_ISO:
-                return COUNTRY_TO_ISO[key]
+            if key in COUNTRY_META:
+                return COUNTRY_META[key]
     return None
+
+def make_radial_bg(size: int) -> Image.Image:
+    # Reference jaisa radial navy/slate glow background
+    img = Image.new("RGBA", (size, size), (22, 46, 86, 255))
+    px = img.load()
+    cx, cy = size * 0.5, size * 0.44
+    max_r = math.hypot(size * 0.65, size * 0.65)
+    c_inner = (88, 124, 168)   # soft steel-blue center glow
+    c_outer = (16, 33, 64)     # deep navy edge
+
+    for y in range(size):
+        dy = y - cy
+        for x in range(size):
+            t = min(1.0, math.hypot(x - cx, dy) / max_r)
+            t = t * t * (3 - 2 * t)
+            r = int(c_inner[0] + (c_outer[0] - c_inner[0]) * t)
+            g = int(c_inner[1] + (c_outer[1] - c_inner[1]) * t)
+            b = int(c_inner[2] + (c_outer[2] - c_inner[2]) * t)
+            px[x, y] = (r, g, b, 255)
+    return img.filter(ImageFilter.GaussianBlur(radius=2))
 
 def fetch_flag(iso: str) -> Image.Image:
     url = f"https://flagcdn.com/w640/{iso}.png"
@@ -71,60 +101,97 @@ def fetch_flag(iso: str) -> Image.Image:
     r.raise_for_status()
     return Image.open(io.BytesIO(r.content)).convert("RGBA")
 
-def make_full_flag_card(flag: Image.Image, card_w: int, card_h: int, pad: int = 12) -> Image.Image:
-    """Flag ko bina kaate (full visible) ek dark card ke andar fit karta hai."""
-    card = Image.new("RGBA", (card_w, card_h), (18, 20, 28, 255))
-    draw = ImageDraw.Draw(card)
-    draw.rounded_rectangle(
-        (2, 2, card_w - 2, card_h - 2),
-        radius=20,
-        outline=(60, 66, 84, 255),
-        width=2,
+def make_rounded_flag_with_shadow(flag: Image.Image, box_w: int, box_h: int) -> Image.Image:
+    # Poora flag bina crop kiye fit + rounded white border + subtle shadow
+    radius = max(18, int(min(box_w, box_h) * 0.14))
+    border_w = max(5, int(box_w * 0.022))
+
+    resized = flag.resize((box_w, box_h), Image.Resampling.LANCZOS)
+    mask = Image.new("L", (box_w, box_h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, box_w, box_h), radius=radius, fill=255)
+
+    flag_card = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+    flag_card.paste(resized, (0, 0), mask)
+
+    # White border
+    border = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+    ImageDraw.Draw(border).rounded_rectangle(
+        (border_w // 2, border_w // 2, box_w - border_w // 2, box_h - border_w // 2),
+        radius=radius,
+        outline=(245, 248, 255, 255),
+        width=border_w,
     )
+    flag_card = Image.alpha_composite(flag_card, border)
 
-    inner_w = max(1, card_w - pad * 2)
-    inner_h = max(1, card_h - pad * 2)
-    fitted = ImageOps.contain(flag, (inner_w, inner_h), Image.Resampling.LANCZOS)
+    # Drop shadow
+    pad = 24
+    out = Image.new("RGBA", (box_w + pad * 2, box_h + pad * 2), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle((0, 6, box_w, box_h + 6), radius=radius, fill=(5, 10, 20, 150))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=10))
+    out.paste(shadow, (pad, pad), shadow)
+    out.paste(flag_card, (pad, pad), flag_card)
+    return out
 
-    x = (card_w - fitted.width) // 2
-    y = (card_h - fitted.height) // 2
-    card.paste(fitted, (x, y), fitted)
-    return card
+def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size: int, min_size: int = 24):
+    size = start_size
+    while size >= min_size:
+        font = load_bold_font(size)
+        bbox = draw.textbbox((0, 0), text, font=font)
+        if (bbox[2] - bbox[0]) <= max_w:
+            return font, bbox
+        size -= 2
+    font = load_bold_font(min_size)
+    return font, draw.textbbox((0, 0), text, font=font)
 
-def build_vs_square_card(iso1: str, iso2: str, out_file: str, size: int = 512):
+def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_file: str, size: int = 1024):
+    canvas = make_radial_bg(size)
+    draw = ImageDraw.Draw(canvas)
+
     f1 = fetch_flag(iso1)
     f2 = fetch_flag(iso2)
 
-    # Square outer card
-    canvas = Image.new("RGBA", (size, size), (11, 12, 16, 255))
-    outer_pad = max(14, size // 32)
-    gap = max(10, size // 45)
+    # Reference jaisa horizontal 2-flag square layout
+    vs_font = load_bold_font(int(size * 0.068))
+    vs_bbox = draw.textbbox((0, 0), "VS", font=vs_font)
+    vs_w = vs_bbox[2] - vs_bbox[0]
+    vs_h = vs_bbox[3] - vs_bbox[1]
 
-    # Top half: Team 1 full flag card, Bottom half: Team 2 full flag card
-    # (Square card mein horizontal 2-row cards mein flags zyada clean aur full dikhte hain)
-    card_w = size - outer_pad * 2
-    card_h = (size - outer_pad * 2 - gap) // 2
+    gap_vs = int(size * 0.035)
+    side_margin = int(size * 0.045)
+    flag_w = (size - side_margin * 2 - vs_w - gap_vs * 2) // 2
+    flag_h = int(flag_w * 0.66)
 
-    top_card = make_full_flag_card(f1, card_w, card_h, pad=max(8, size // 55))
-    bot_card = make_full_flag_card(f2, card_w, card_h, pad=max(8, size // 55))
+    flag_y = int(size * 0.32)
+    card1 = make_rounded_flag_with_shadow(f1, flag_w, flag_h)
+    card2 = make_rounded_flag_with_shadow(f2, flag_w, flag_h)
 
-    canvas.paste(top_card, (outer_pad, outer_pad), top_card)
-    canvas.paste(bot_card, (outer_pad, outer_pad + card_h + gap), bot_card)
+    x1 = side_margin
+    x2 = side_margin + flag_w + gap_vs * 2 + vs_w
+    canvas.paste(card1, (x1 - 24, flag_y - 24), card1)
+    canvas.paste(card2, (x2 - 24, flag_y - 24), card2)
 
-    # Center VS badge
-    cx, cy = size // 2, size // 2
-    r = max(24, size // 14)
-    draw = ImageDraw.Draw(canvas)
-    draw.ellipse(
-        (cx - r, cy - r, cx + r, cy + r),
-        fill=(11, 12, 16, 255),
-        outline=(255, 204, 0, 255),
-        width=max(3, size // 140),
-    )
-    font = ImageFont.load_default()
-    bbox = draw.textbbox((0, 0), "VS", font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    draw.text((cx - tw / 2, cy - th / 2), "VS", fill=(255, 255, 255, 255), font=font)
+    # Center VS (lavender/periwinkle jaise screenshot mein)
+    vs_x = side_margin + flag_w + gap_vs
+    vs_y = flag_y + (flag_h - vs_h) // 2
+    draw.text((vs_x + 2, vs_y + 3), "VS", fill=(10, 18, 36, 150), font=vs_font)
+    draw.text((vs_x, vs_y), "VS", fill=(166, 162, 255, 255), font=vs_font)
+
+    # Country labels below flags
+    label_y = flag_y + flag_h + int(size * 0.075)
+    max_label_w = int(flag_w * 1.15)
+
+    font1, bbox1 = fit_text_width(draw, label1, max_label_w, int(size * 0.056))
+    tw1 = bbox1[2] - bbox1[0]
+    lx1 = max(16, (x1 + flag_w // 2) - tw1 // 2)
+    draw.text((lx1 + 2, label_y + 3), label1, fill=(8, 16, 32, 160), font=font1)
+    draw.text((lx1, label_y), label1, fill=(245, 248, 255, 255), font=font1)
+
+    font2, bbox2 = fit_text_width(draw, label2, max_label_w, int(size * 0.056))
+    tw2 = bbox2[2] - bbox2[0]
+    lx2 = min(size - tw2 - 16, (x2 + flag_w // 2) - tw2 // 2)
+    draw.text((lx2 + 2, label_y + 3), label2, fill=(8, 16, 32, 160), font=font2)
+    draw.text((lx2, label_y), label2, fill=(245, 248, 255, 255), font=font2)
 
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     canvas.save(out_file)
@@ -138,7 +205,6 @@ def main():
     output_lines = []
     i = 0
 
-    # Header (#EXTM3U) agar hai to rakho
     if lines and lines[0].startswith("#EXTM3U"):
         output_lines.append(lines[0])
         i = 1
@@ -159,15 +225,17 @@ def main():
 
             if m_logo and teams:
                 t1, t2 = teams
-                iso1, iso2 = to_iso(t1), to_iso(t2)
-                if iso1 and iso2:
-                    slug = re.sub(r"[^a-z0-9]+", "-", f"{t1}-vs-{t2}").strip("-")
+                meta1, meta2 = resolve_team(t1), resolve_team(t2)
+                if meta1 and meta2:
+                    iso1, label1 = meta1
+                    iso2, label2 = meta2
+                    slug = re.sub(r"[^a-z0-9]+", "-", f"{label1}-vs-{label2}").strip("-")
                     filename = f"{slug}.png"
                     out_path = os.path.join(LOGO_DIR, filename)
 
                     if not os.path.exists(out_path):
                         try:
-                            build_vs_square_card(iso1, iso2, out_path, size=512)
+                            build_vs_poster_square(iso1, label1, iso2, label2, out_path, size=1024)
                         except Exception as e:
                             print(f"Failed logo for {title}: {e}")
 
