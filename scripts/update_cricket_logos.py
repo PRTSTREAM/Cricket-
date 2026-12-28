@@ -1,20 +1,38 @@
+import hashlib
 import io
 import math
 import os
 import re
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
 import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-M3U_URL = "https://raw.githubusercontent.com/poonamchouhan54/Livesx/main/combined_events.m3u"
-OUTPUT_M3U = "combined_events.m3u"
+M3U_URL = os.getenv(
+    "SOURCE_M3U_URL",
+    "https://raw.githubusercontent.com/poonamchouhan54/Livesx/refs/heads/main/combined_events.m3u",
+)
+OUTPUT_M3U = os.getenv("OUTPUT_FILE", "combined_events.m3u")
 LOGO_DIR = "logos"
 
-RAW_BASE = os.environ.get(
+RAW_BASE = os.getenv(
     "RAW_LOGO_BASE",
     "https://raw.githubusercontent.com/poonamchouhan54/Livesx/main/logos",
 )
-ONLY_CRICKET_CHANNELS = os.environ.get("ONLY_CRICKET_CHANNELS", "true").lower() == "true"
+
+# Cloudflare Checker Worker config
+CHECKER_WORKER_URL = os.getenv(
+    "CHECKER_WORKER_URL",
+    "https://checking-recipe-59e3.prtstream.workers.dev/",
+)
+STREAM_REFERER = os.getenv("STREAM_REFERER", "https://tvope.com/")
+STREAM_ORIGIN = os.getenv("STREAM_ORIGIN", "https://tvope.com")
+MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
+
+CHECK_LIVE = os.getenv("CHECK_LIVE", "true").lower() == "true"
+DEDUP_BY_TITLE = os.getenv("DEDUP_BY_TITLE", "false").lower() == "true"
+KEEP_ORIGINAL_TITLE = os.getenv("KEEP_ORIGINAL_TITLE", "true").lower() == "true"
 
 COUNTRY_META = {
     "india": ("in", "INDIA"), "ind": ("in", "INDIA"),
@@ -39,11 +57,20 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
 ]
 
+LOGO_RE = re.compile(r'tvg-logo="([^"]*cricket\.(?:jpg|png))"', re.IGNORECASE)
+
+
 def load_bold_font(size: int) -> ImageFont.ImageFont:
     for path in FONT_CANDIDATES:
         if os.path.exists(path):
             return ImageFont.truetype(path, size=size)
     return ImageFont.load_default()
+
+
+def strip_stream_suffix(title: str) -> str:
+    cleaned = re.sub(r"\s*[\(\[]?\bs-\d+\b[\)\]]?\s*$", "", title, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
 
 def extract_teams(title: str):
     cleaned = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", title)
@@ -64,6 +91,7 @@ def extract_teams(title: str):
     t2 = re.sub(r"\s+", " ", m.group(2)).strip().lower()
     return t1, t2
 
+
 def resolve_team(team: str):
     if team in COUNTRY_META:
         return COUNTRY_META[team]
@@ -75,14 +103,14 @@ def resolve_team(team: str):
                 return COUNTRY_META[key]
     return None
 
+
 def make_radial_bg(size: int) -> Image.Image:
-    # Reference jaisa radial navy/slate glow background
     img = Image.new("RGBA", (size, size), (22, 46, 86, 255))
     px = img.load()
     cx, cy = size * 0.5, size * 0.44
     max_r = math.hypot(size * 0.65, size * 0.65)
-    c_inner = (88, 124, 168)   # soft steel-blue center glow
-    c_outer = (16, 33, 64)     # deep navy edge
+    c_inner = (88, 124, 168)
+    c_outer = (16, 33, 64)
 
     for y in range(size):
         dy = y - cy
@@ -95,14 +123,15 @@ def make_radial_bg(size: int) -> Image.Image:
             px[x, y] = (r, g, b, 255)
     return img.filter(ImageFilter.GaussianBlur(radius=2))
 
+
 def fetch_flag(iso: str) -> Image.Image:
     url = f"https://flagcdn.com/w640/{iso}.png"
     r = requests.get(url, timeout=20)
     r.raise_for_status()
     return Image.open(io.BytesIO(r.content)).convert("RGBA")
 
+
 def make_rounded_flag_with_shadow(flag: Image.Image, box_w: int, box_h: int) -> Image.Image:
-    # Poora flag bina crop kiye fit + rounded white border + subtle shadow
     radius = max(18, int(min(box_w, box_h) * 0.14))
     border_w = max(5, int(box_w * 0.022))
 
@@ -113,7 +142,6 @@ def make_rounded_flag_with_shadow(flag: Image.Image, box_w: int, box_h: int) -> 
     flag_card = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
     flag_card.paste(resized, (0, 0), mask)
 
-    # White border
     border = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
     ImageDraw.Draw(border).rounded_rectangle(
         (border_w // 2, border_w // 2, box_w - border_w // 2, box_h - border_w // 2),
@@ -123,7 +151,6 @@ def make_rounded_flag_with_shadow(flag: Image.Image, box_w: int, box_h: int) -> 
     )
     flag_card = Image.alpha_composite(flag_card, border)
 
-    # Drop shadow
     pad = 24
     out = Image.new("RGBA", (box_w + pad * 2, box_h + pad * 2), (0, 0, 0, 0))
     shadow = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
@@ -132,6 +159,7 @@ def make_rounded_flag_with_shadow(flag: Image.Image, box_w: int, box_h: int) -> 
     out.paste(shadow, (pad, pad), shadow)
     out.paste(flag_card, (pad, pad), flag_card)
     return out
+
 
 def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size: int, min_size: int = 24):
     size = start_size
@@ -144,6 +172,110 @@ def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size:
     font = load_bold_font(min_size)
     return font, draw.textbbox((0, 0), text, font=font)
 
+
+def draw_cricket_badge(draw: ImageDraw.ImageDraw, cx: int, cy: int, size: int):
+    r = int(size * 0.065)
+    draw.ellipse(
+        (cx - r, cy - r, cx + r, cy + r),
+        fill=(215, 38, 56, 255),
+        outline=(255, 255, 255, 240),
+        width=4,
+    )
+    draw.arc(
+        (cx - r + 8, cy - r + 4, cx + r - 8, cy + r - 4),
+        start=25,
+        end=155,
+        fill=(255, 230, 230, 255),
+        width=3,
+    )
+
+    pill_w, pill_h = int(size * 0.34), int(size * 0.072)
+    px0 = cx - pill_w // 2
+    py0 = cy + r + int(size * 0.025)
+    draw.rounded_rectangle(
+        (px0, py0, px0 + pill_w, py0 + pill_h),
+        radius=pill_h // 2,
+        fill=(11, 12, 16, 220),
+        outline=(255, 204, 0, 255),
+        width=3,
+    )
+    font = load_bold_font(int(pill_h * 0.52))
+    text = "CRICKET"
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    draw.text(
+        (px0 + (pill_w - tw) / 2, py0 + (pill_h - th) / 2 - 2),
+        text,
+        fill=(255, 204, 0, 255),
+        font=font,
+    )
+
+
+def wrap_lines(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w: int, max_lines: int = 3):
+    words = text.split()
+    if not words:
+        return [text]
+    lines = []
+    cur = words[0]
+    for w in words[1:]:
+        test = f"{cur} {w}"
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if (bbox[2] - bbox[0]) <= max_w:
+            cur = test
+        else:
+            lines.append(cur)
+            cur = w
+            if len(lines) == max_lines - 1:
+                break
+    lines.append(cur)
+    return lines[:max_lines]
+
+
+def build_fallback_title_card(title: str, out_file: str, size: int = 1024):
+    canvas = make_radial_bg(size)
+    draw = ImageDraw.Draw(canvas)
+
+    pad = int(size * 0.05)
+    draw.rounded_rectangle(
+        (pad, pad, size - pad, size - pad),
+        radius=44,
+        outline=(255, 255, 255, 65),
+        width=4,
+    )
+    draw_cricket_badge(draw, size // 2, int(size * 0.24), size)
+
+    clean_title = re.sub(r"\s+", " ", title).strip().upper()
+    max_w = int(size * 0.80)
+
+    chosen_font = load_bold_font(76)
+    lines = [clean_title]
+    for fsize in range(88, 34, -4):
+        font = load_bold_font(fsize)
+        wrapped = wrap_lines(draw, clean_title, font, max_w, max_lines=3)
+        if all(
+            (draw.textbbox((0, 0), ln, font=font)[2] - draw.textbbox((0, 0), ln, font=font)[0]) <= max_w
+            for ln in wrapped
+        ):
+            chosen_font = font
+            lines = wrapped
+            break
+
+    line_h = int(chosen_font.size * 1.28)
+    total_h = line_h * len(lines)
+    start_y = int(size * 0.56) - total_h // 2
+
+    for idx, ln in enumerate(lines):
+        bbox = draw.textbbox((0, 0), ln, font=chosen_font)
+        tw = bbox[2] - bbox[0]
+        x = (size - tw) // 2
+        y = start_y + idx * line_h
+        draw.text((x + 3, y + 4), ln, fill=(8, 16, 32, 180), font=chosen_font)
+        draw.text((x, y), ln, fill=(245, 248, 255, 255), font=chosen_font)
+
+    os.makedirs(os.path.dirname(out_file), exist_ok=True)
+    canvas.save(out_file)
+
+
 def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_file: str, size: int = 1024):
     canvas = make_radial_bg(size)
     draw = ImageDraw.Draw(canvas)
@@ -151,7 +283,6 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
     f1 = fetch_flag(iso1)
     f2 = fetch_flag(iso2)
 
-    # Reference jaisa horizontal 2-flag square layout
     vs_font = load_bold_font(int(size * 0.068))
     vs_bbox = draw.textbbox((0, 0), "VS", font=vs_font)
     vs_w = vs_bbox[2] - vs_bbox[0]
@@ -171,13 +302,11 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
     canvas.paste(card1, (x1 - 24, flag_y - 24), card1)
     canvas.paste(card2, (x2 - 24, flag_y - 24), card2)
 
-    # Center VS (lavender/periwinkle jaise screenshot mein)
     vs_x = side_margin + flag_w + gap_vs
     vs_y = flag_y + (flag_h - vs_h) // 2
     draw.text((vs_x + 2, vs_y + 3), "VS", fill=(10, 18, 36, 150), font=vs_font)
     draw.text((vs_x, vs_y), "VS", fill=(166, 162, 255, 255), font=vs_font)
 
-    # Country labels below flags
     label_y = flag_y + flag_h + int(size * 0.075)
     max_label_w = int(flag_w * 1.15)
 
@@ -196,65 +325,140 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     canvas.save(out_file)
 
-def main():
-    resp = requests.get(M3U_URL, timeout=30)
-    resp.raise_for_status()
-    lines = resp.text.splitlines()
 
-    logo_re = re.compile(r'tvg-logo="([^"]*cricket\.(?:jpg|png))"', re.IGNORECASE)
-    output_lines = []
+def check_url_live(stream_url: str) -> bool:
+    base = CHECKER_WORKER_URL.rstrip("/") + "/"
+    check_url = (
+        f"{base}?url={urllib.parse.quote(stream_url, safe='')}"
+        f"&ref={urllib.parse.quote(STREAM_REFERER, safe=':/')}"
+        f"&origin={urllib.parse.quote(STREAM_ORIGIN, safe=':/')}"
+    )
+    try:
+        resp = requests.get(check_url, timeout=18)
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        return bool(data.get("ok") is True and str(data.get("status", "")).upper() == "LIVE")
+    except Exception:
+        return False
+
+
+def parse_cricket_entries(m3u_text: str):
+    lines = m3u_text.splitlines()
+    entries = []
     i = 0
-
     if lines and lines[0].startswith("#EXTM3U"):
-        output_lines.append(lines[0])
         i = 1
 
     while i < len(lines):
-        line = lines[i]
+        line = lines[i].strip()
         if line.startswith("#EXTINF"):
-            block = [line]
+            extinf = line
+            urls = []
             j = i + 1
-            while j < len(lines) and not lines[j].startswith("#EXTINF"):
-                block.append(lines[j])
+            while j < len(lines) and not lines[j].strip().startswith("#EXTINF"):
+                candidate = lines[j].strip()
+                if candidate and not candidate.startswith("#"):
+                    urls.append(candidate)
                 j += 1
 
-            m_logo = logo_re.search(line)
-            title = line.split(",", 1)[1].strip() if "," in line else ""
-            teams = extract_teams(title) if m_logo else None
-            replaced = False
-
-            if m_logo and teams:
-                t1, t2 = teams
-                meta1, meta2 = resolve_team(t1), resolve_team(t2)
-                if meta1 and meta2:
-                    iso1, label1 = meta1
-                    iso2, label2 = meta2
-                    slug = re.sub(r"[^a-z0-9]+", "-", f"{label1}-vs-{label2}").strip("-")
-                    filename = f"{slug}.png"
-                    out_path = os.path.join(LOGO_DIR, filename)
-
-                    if not os.path.exists(out_path):
-                        try:
-                            build_vs_poster_square(iso1, label1, iso2, label2, out_path, size=1024)
-                        except Exception as e:
-                            print(f"Failed logo for {title}: {e}")
-
-                    if os.path.exists(out_path):
-                        new_url = f"{RAW_BASE}/{urllib.parse.quote(filename)}"
-                        block[0] = logo_re.sub(f'tvg-logo="{new_url}"', line)
-                        replaced = True
-
-            if replaced or not ONLY_CRICKET_CHANNELS:
-                output_lines.extend(block)
-
+            if LOGO_RE.search(extinf) and urls:
+                meta_part, raw_title = (extinf.split(",", 1) + [""])[:2]
+                raw_title = raw_title.strip()
+                clean_title = strip_stream_suffix(raw_title)
+                entries.append({
+                    "extinf": extinf,
+                    "meta": meta_part,
+                    "raw_title": raw_title,
+                    "clean_title": clean_title or raw_title,
+                    "url": urls[0],
+                })
             i = j
         else:
-            if not ONLY_CRICKET_CHANNELS:
-                output_lines.append(line)
             i += 1
+    return entries
+
+
+def main():
+    resp = requests.get(M3U_URL, timeout=30)
+    resp.raise_for_status()
+
+    entries = parse_cricket_entries(resp.text)
+    if not entries:
+        with open(OUTPUT_M3U, "w", encoding="utf-8", newline="\n") as f:
+            f.write("#EXTM3U\n")
+        print("No cricket entries found.")
+        return
+
+    live_map = {idx: True for idx in range(len(entries))}
+    if CHECK_LIVE:
+        live_map = {}
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = {
+                executor.submit(check_url_live, item["url"]): idx
+                for idx, item in enumerate(entries)
+            }
+            for future in as_completed(futures):
+                idx = futures[future]
+                try:
+                    live_map[idx] = future.result()
+                except Exception:
+                    live_map[idx] = False
+
+    seen_titles = set()
+    out_lines = ["#EXTM3U"]
+    live_count = 0
+
+    for idx, item in enumerate(entries):
+        if not live_map.get(idx, False):
+            continue
+
+        display_title = item["raw_title"] if KEEP_ORIGINAL_TITLE else item["clean_title"]
+        title_key = item["clean_title"].lower()
+        if DEDUP_BY_TITLE:
+            if not title_key or title_key in seen_titles:
+                continue
+            seen_titles.add(title_key)
+
+        title_for_logo = item["clean_title"]
+        teams = extract_teams(title_for_logo)
+        meta1 = resolve_team(teams[0]) if teams else None
+        meta2 = resolve_team(teams[1]) if teams else None
+
+        if meta1 and meta2:
+            iso1, label1 = meta1
+            iso2, label2 = meta2
+            slug = re.sub(r"[^a-z0-9]+", "-", f"{label1}-vs-{label2}").strip("-")
+            filename = f"{slug}.png"
+            out_path = os.path.join(LOGO_DIR, filename)
+            if not os.path.exists(out_path):
+                try:
+                    build_vs_poster_square(iso1, label1, iso2, label2, out_path, size=1024)
+                except Exception as e:
+                    print(f"Flag VS failed for {title_for_logo}: {e}")
+                    h = hashlib.sha1(title_for_logo.lower().encode("utf-8")).hexdigest()[:10]
+                    filename = f"fallback-{h}.png"
+                    out_path = os.path.join(LOGO_DIR, filename)
+                    if not os.path.exists(out_path):
+                        build_fallback_title_card(title_for_logo, out_path, size=1024)
+        else:
+            h = hashlib.sha1(title_for_logo.lower().encode("utf-8")).hexdigest()[:10]
+            filename = f"fallback-{h}.png"
+            out_path = os.path.join(LOGO_DIR, filename)
+            if not os.path.exists(out_path):
+                build_fallback_title_card(title_for_logo, out_path, size=1024)
+
+        new_url = f"{RAW_BASE}/{urllib.parse.quote(filename)}"
+        updated_meta = LOGO_RE.sub(f'tvg-logo="{new_url}"', item["meta"])
+        out_lines.append(f"{updated_meta},{display_title}")
+        out_lines.append(item["url"])
+        live_count += 1
 
     with open(OUTPUT_M3U, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(output_lines) + ("\n" if output_lines else ""))
+        f.write("\n".join(out_lines) + "\n")
+
+    print(f"Cricket entries: {len(entries)} -> LIVE kept: {live_count} -> Saved to {OUTPUT_M3U}")
+
 
 if __name__ == "__main__":
     main()
