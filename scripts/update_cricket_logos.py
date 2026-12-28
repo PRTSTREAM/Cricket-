@@ -19,14 +19,14 @@ LOGO_DIR = "logos"
 
 RAW_LOGO_BASE = os.getenv(
     "RAW_LOGO_BASE",
-    "https://raw.githubusercontent.com/poonamchouhan54/Livesx/main/logos",
+    "https://raw.githubusercontent.com/PRTSTREAM/Cricket/main/logos",
 )
 
 STREAM_REFERER = os.getenv("STREAM_REFERER", "https://tvope.com/")
 STREAM_ORIGIN = os.getenv("STREAM_ORIGIN", "https://tvope.com")
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
 CHECK_LIVE = os.getenv("CHECK_LIVE", "true").lower() == "true"
-FORCE_REGEN_FALLBACK = os.getenv("FORCE_REGEN_FALLBACK", "true").lower() == "true"
+FORCE_REGEN_LOGOS = os.getenv("FORCE_REGEN_LOGOS", "false").lower() == "true"
 CLEANUP_UNUSED_LOGOS = os.getenv("CLEANUP_UNUSED_LOGOS", "true").lower() == "true"
 
 COUNTRY_META = {
@@ -98,7 +98,7 @@ def strip_stream_suffix(title: str) -> str:
 def extract_teams(title: str):
     cleaned = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", title)
     cleaned = re.sub(
-        r"\b(live|hd|fhd|4k|t20|odi|test|match|stream|cricket|women|w)\b",
+        r"\b(live|hd|fhd|4k|t20|odi|test|match|stream|cricket|women|w|s-\d+)\b",
         " ",
         cleaned,
         flags=re.I,
@@ -125,6 +125,13 @@ def resolve_team(team: str):
             if key in COUNTRY_META:
                 return COUNTRY_META[key]
     return None
+
+
+def make_unique_logo_filename(full_title: str, prefix: str = "match") -> str:
+    norm = re.sub(r"\s+", " ", full_title).strip().lower()
+    digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+    slug = re.sub(r"[^a-z0-9]+", "-", norm).strip("-")[:48] or "cricket"
+    return f"{prefix}-{slug}-{digest}.png"
 
 
 def load_bold_font(size: int) -> ImageFont.ImageFont:
@@ -575,7 +582,8 @@ def main() -> None:
     print(f"Cricket entries found: {len(entries)}")
     if not entries:
         write_empty_m3u()
-        cleanup_unused_logos(set())
+        if CLEANUP_UNUSED_LOGOS:
+            cleanup_unused_logos(set())
         print(f"No cricket channels in source -> emptied {OUTPUT_FILE}")
         return
 
@@ -602,7 +610,8 @@ def main() -> None:
     used_logos: set[str] = set()
     out_lines = ["#EXTM3U"]
     for item in live_entries:
-        title_for_logo = item["clean_title"]
+        full_title = item["raw_title"] or item["clean_title"]
+        title_for_logo = item["clean_title"] or full_title
         teams = extract_teams(title_for_logo)
         meta1 = resolve_team(teams[0]) if teams else None
         meta2 = resolve_team(teams[1]) if teams else None
@@ -611,23 +620,21 @@ def main() -> None:
         if meta1 and meta2:
             iso1, label1 = meta1
             iso2, label2 = meta2
-            slug = re.sub(r"[^a-z0-9]+", "-", f"{label1}-vs-{label2}").strip("-")
-            filename = f"{slug}.png"
+            filename = make_unique_logo_filename(full_title, prefix="vs")
             out_path = os.path.join(LOGO_DIR, filename)
-            if not os.path.exists(out_path):
+            if FORCE_REGEN_LOGOS or not os.path.exists(out_path):
                 try:
                     build_vs_poster_square(iso1, label1, iso2, label2, out_path, size=1024)
                     built_vs = True
                 except Exception as e:
-                    print(f"Flag VS failed for {title_for_logo}: {e}")
+                    print(f"Flag VS failed for {full_title}: {e}")
             else:
                 built_vs = True
 
         if not built_vs:
-            h = hashlib.sha1(title_for_logo.lower().encode("utf-8")).hexdigest()[:10]
-            filename = f"fallback-{h}.png"
+            filename = make_unique_logo_filename(full_title, prefix="fallback")
             out_path = os.path.join(LOGO_DIR, filename)
-            if FORCE_REGEN_FALLBACK or not os.path.exists(out_path):
+            if FORCE_REGEN_LOGOS or not os.path.exists(out_path):
                 build_fallback_title_card(title_for_logo, out_path, size=1024)
 
         used_logos.add(filename)
