@@ -26,6 +26,7 @@ STREAM_REFERER = os.getenv("STREAM_REFERER", "https://tvope.com/")
 STREAM_ORIGIN = os.getenv("STREAM_ORIGIN", "https://tvope.com")
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
 CHECK_LIVE = os.getenv("CHECK_LIVE", "true").lower() == "true"
+FORCE_REGEN_FALLBACK = os.getenv("FORCE_REGEN_FALLBACK", "true").lower() == "true"
 
 COUNTRY_META = {
     "india": ("in", "INDIA"), "ind": ("in", "INDIA"),
@@ -600,14 +601,17 @@ def main() -> None:
                     h = hashlib.sha1(title_for_logo.lower().encode("utf-8")).hexdigest()[:10]
                     filename = f"fallback-{h}.png"
                     out_path = os.path.join(LOGO_DIR, filename)
-                    if not os.path.exists(out_path):
+                    if FORCE_REGEN_FALLBACK or not os.path.exists(out_path):
                         build_fallback_title_card(title_for_logo, out_path, size=1024)
         else:
             h = hashlib.sha1(title_for_logo.lower().encode("utf-8")).hexdigest()[:10]
             filename = f"fallback-{h}.png"
             out_path = os.path.join(LOGO_DIR, filename)
-            if not os.path.exists(out_path):
+            if FORCE_REGEN_FALLBACK or not os.path.exists(out_path):
                 build_fallback_title_card(title_for_logo, out_path, size=1024)
+
+        if os.path.exists(out_path):
+            print(f"LOGO READY: {out_path} ({os.path.getsize(out_path)} bytes)")
 
         new_url = f"{RAW_LOGO_BASE}/{urllib.parse.quote(filename)}"
         updated_meta = LOGO_RE.sub(f'tvg-logo="{new_url}"', item["meta"])
