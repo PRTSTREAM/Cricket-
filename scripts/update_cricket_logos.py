@@ -205,23 +205,22 @@ def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size:
 
 
 def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
-    """Draws a tilted wooden cricket bat + red ball with a white sticker outline."""
-    pad = int(size * 0.03)
+    """Draws a tilted wooden cricket bat + visible red ball with sticker outline."""
     layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
 
-    cx, cy = size // 2, int(size * 0.48)
+    cx, cy = int(size * 0.48), int(size * 0.47)
 
     bat_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     bd = ImageDraw.Draw(bat_layer)
 
-    handle_w = int(size * 0.065)
+    handle_w = int(size * 0.068)
     handle_h = int(size * 0.21)
-    blade_w = int(size * 0.165)
+    blade_w = int(size * 0.175)
     blade_h = int(size * 0.34)
 
     hx0 = cx - handle_w // 2
-    hy0 = cy - int(size * 0.34)
+    hy0 = cy - int(size * 0.33)
     bd.rounded_rectangle(
         (hx0, hy0, hx0 + handle_w, hy0 + handle_h),
         radius=14,
@@ -230,7 +229,7 @@ def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
         width=6,
     )
 
-    for gy in range(hy0 + 18, hy0 + handle_h - 14, 20):
+    for gy in range(hy0 + 18, hy0 + handle_h - 14, 22):
         bd.line((hx0 + 4, gy, hx0 + handle_w - 4, gy + 6), fill=(112, 86, 60, 255), width=5)
 
     bx0 = cx - blade_w // 2
@@ -262,17 +261,18 @@ def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
     layer = Image.alpha_composite(layer, sticker)
     layer = Image.alpha_composite(layer, bat_rot)
 
-    br = int(size * 0.115)
-    bcx = cx + int(size * 0.105)
-    bcy = cy + int(size * 0.115)
+    # Ball clearly visible at bottom-right
+    br = int(size * 0.125)
+    bcx = int(size * 0.65)
+    bcy = int(size * 0.66)
 
     d.ellipse((bcx - br - 14, bcy - br - 14, bcx + br + 14, bcy + br + 14), fill=(248, 250, 255, 255))
-    d.ellipse((bcx - br, bcy - br, bcx + br, bcy + br), fill=(196, 32, 48, 255), outline=(28, 20, 24, 255), width=6)
-    d.ellipse((bcx - br + 22, bcy - br + 18, bcx - 4, bcy - 10), fill=(255, 165, 165, 120))
-    d.arc((bcx - br + 10, bcy - br + 6, bcx + br - 10, bcy + br - 6), start=28, end=148, fill=(255, 235, 235, 235), width=5)
-    d.arc((bcx - br + 16, bcy - br + 14, bcx + br - 4, bcy + br - 2), start=28, end=148, fill=(255, 210, 210, 180), width=3)
+    d.ellipse((bcx - br, bcy - br, bcx + br, bcy + br), fill=(204, 34, 50, 255), outline=(28, 20, 24, 255), width=6)
+    d.ellipse((bcx - br + 22, bcy - br + 18, bcx - 4, bcy - 10), fill=(255, 175, 175, 140))
+    d.arc((bcx - br + 10, bcy - br + 6, bcx + br - 10, bcy + br - 6), start=28, end=148, fill=(255, 235, 235, 240), width=5)
+    d.arc((bcx - br + 16, bcy - br + 14, bcx + br - 4, bcy + br - 2), start=28, end=148, fill=(255, 210, 210, 190), width=3)
 
-    return layer.crop((pad, pad, size - pad, size - pad))
+    return layer
 
 
 def draw_cricket_badge(draw: ImageDraw.ImageDraw, canvas: Image.Image, cx: int, cy: int, size: int):
@@ -289,14 +289,14 @@ def draw_cricket_badge(draw: ImageDraw.ImageDraw, canvas: Image.Image, cx: int, 
         width=8,
     )
 
-    sticker = _draw_bat_and_ball_sticker(int(size * 0.56))
+    sticker = _draw_bat_and_ball_sticker(int(size * 0.64))
     sx = cx - sticker.width // 2
-    sy = cy - sticker.height // 2 + int(size * 0.01)
+    sy = cy - sticker.height // 2 + int(size * 0.015)
     canvas.paste(sticker, (sx, sy), sticker)
 
-    pill_w, pill_h = int(size * 0.40), int(size * 0.078)
+    pill_w, pill_h = int(size * 0.42), int(size * 0.080)
     px0 = cx - pill_w // 2
-    py0 = cy + r + int(size * 0.065)
+    py0 = cy + r + int(size * 0.068)
     draw.rounded_rectangle(
         (px0, py0, px0 + pill_w, py0 + pill_h),
         radius=pill_h // 2,
@@ -359,22 +359,22 @@ def build_fallback_title_card(title: str, out_file: str, size: int = 1024):
     draw_cricket_badge(draw, canvas, size // 2, int(size * 0.36), size)
 
     left, vs_tok, right = _format_single_line_vs(title)
-    max_w = int(size * 0.86)
+    max_w = int(size * 0.88)
     base_y = int(size * 0.80)
 
     if vs_tok:
-        sep = f" {vs_tok} "
-        full_text = f"{left}{sep}{right}"
-        font, _ = fit_text_width(draw, full_text, max_w, start_size=56, min_size=24)
+        gap = int(size * 0.024)
+        sample_text = f"{left}  {vs_tok}  {right}"
+        font, _ = fit_text_width(draw, sample_text, max_w, start_size=50, min_size=22)
 
         b_left = draw.textbbox((0, 0), left, font=font)
-        b_vs = draw.textbbox((0, 0), sep, font=font)
+        b_vs = draw.textbbox((0, 0), vs_tok, font=font)
         b_right = draw.textbbox((0, 0), right, font=font)
 
         w_left = b_left[2] - b_left[0]
         w_vs = b_vs[2] - b_vs[0]
         w_right = b_right[2] - b_right[0]
-        total_w = w_left + w_vs + w_right
+        total_w = w_left + gap + w_vs + gap + w_right
 
         x = (size - total_w) // 2
         y = base_y - (b_left[3] - b_left[1]) // 2
@@ -382,15 +382,15 @@ def build_fallback_title_card(title: str, out_file: str, size: int = 1024):
         draw.text((x + 3, y + 4), left, fill=(8, 16, 32, 190), font=font)
         draw.text((x, y), left, fill=(248, 250, 255, 255), font=font)
 
-        vx = x + w_left
+        vx = x + w_left + gap
         draw.text((vx + 2, y + 3), vs_tok, fill=(8, 16, 32, 190), font=font)
-        draw.text((vx + (w_vs - (b_vs[2] - b_vs[0])) // 2, y), vs_tok, fill=(242, 194, 62, 255), font=font)
+        draw.text((vx, y), vs_tok, fill=(242, 194, 62, 255), font=font)
 
-        rx = x + w_left + w_vs
+        rx = vx + w_vs + gap
         draw.text((rx + 3, y + 4), right, fill=(8, 16, 32, 190), font=font)
         draw.text((rx, y), right, fill=(248, 250, 255, 255), font=font)
     else:
-        font, bbox = fit_text_width(draw, left, max_w, start_size=58, min_size=24)
+        font, bbox = fit_text_width(draw, left, max_w, start_size=54, min_size=22)
         x = (size - (bbox[2] - bbox[0])) // 2
         y = base_y - (bbox[3] - bbox[1]) // 2
         draw.text((x + 3, y + 4), left, fill=(8, 16, 32, 190), font=font)
