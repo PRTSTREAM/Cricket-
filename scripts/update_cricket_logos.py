@@ -27,6 +27,7 @@ STREAM_ORIGIN = os.getenv("STREAM_ORIGIN", "https://tvope.com")
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
 CHECK_LIVE = os.getenv("CHECK_LIVE", "true").lower() == "true"
 FORCE_REGEN_FALLBACK = os.getenv("FORCE_REGEN_FALLBACK", "true").lower() == "true"
+CLEANUP_UNUSED_LOGOS = os.getenv("CLEANUP_UNUSED_LOGOS", "true").lower() == "true"
 
 COUNTRY_META = {
     "india": ("in", "INDIA"), "ind": ("in", "INDIA"),
@@ -159,7 +160,10 @@ def fetch_flag(iso: str) -> Image.Image:
     url = f"https://flagcdn.com/w640/{iso}.png"
     r = requests.get(url, timeout=20)
     r.raise_for_status()
-    return Image.open(io.BytesIO(r.content)).convert("RGBA")
+    img = Image.open(io.BytesIO(r.content)).convert("RGBA")
+    if img.width < 50 or img.height < 30:
+        raise RuntimeError(f"Invalid flag image for {iso}")
+    return img
 
 
 def make_rounded_flag_with_shadow(flag: Image.Image, box_w: int, box_h: int) -> Image.Image:
@@ -192,7 +196,7 @@ def make_rounded_flag_with_shadow(flag: Image.Image, box_w: int, box_h: int) -> 
     return out
 
 
-def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size: int, min_size: int = 24):
+def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size: int, min_size: int = 22):
     size = start_size
     while size >= min_size:
         font = load_bold_font(size)
@@ -205,7 +209,6 @@ def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size:
 
 
 def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
-    """Draws a tilted wooden cricket bat + visible red ball with sticker outline."""
     layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
 
@@ -261,7 +264,6 @@ def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
     layer = Image.alpha_composite(layer, sticker)
     layer = Image.alpha_composite(layer, bat_rot)
 
-    # Ball clearly visible at bottom-right
     br = int(size * 0.125)
     bcx = int(size * 0.65)
     bcy = int(size * 0.66)
@@ -546,6 +548,22 @@ def parse_cricket_entries(m3u_text: str):
     return entries
 
 
+def cleanup_unused_logos(used_filenames: set[str]) -> None:
+    if not os.path.isdir(LOGO_DIR):
+        return
+    removed = 0
+    for name in os.listdir(LOGO_DIR):
+        path = os.path.join(LOGO_DIR, name)
+        if os.path.isfile(path) and name not in used_filenames:
+            try:
+                os.remove(path)
+                removed += 1
+            except Exception as e:
+                print(f"Failed to remove unused logo {path}: {e}")
+    if removed:
+        print(f"Removed {removed} unused logos from {LOGO_DIR}/")
+
+
 def main() -> None:
     try:
         raw_m3u = fetch_source_m3u(SOURCE_M3U_URL)
@@ -557,6 +575,7 @@ def main() -> None:
     print(f"Cricket entries found: {len(entries)}")
     if not entries:
         write_empty_m3u()
+        cleanup_unused_logos(set())
         print(f"No cricket channels in source -> emptied {OUTPUT_FILE}")
         return
 
@@ -580,6 +599,7 @@ def main() -> None:
         print(f"Cricket channels exist in source, but 0 LIVE -> keeping existing {OUTPUT_FILE}")
         return
 
+    used_logos: set[str] = set()
     out_lines = ["#EXTM3U"]
     for item in live_entries:
         title_for_logo = item["clean_title"]
@@ -587,6 +607,7 @@ def main() -> None:
         meta1 = resolve_team(teams[0]) if teams else None
         meta2 = resolve_team(teams[1]) if teams else None
 
+        built_vs = False
         if meta1 and meta2:
             iso1, label1 = meta1
             iso2, label2 = meta2
@@ -596,20 +617,20 @@ def main() -> None:
             if not os.path.exists(out_path):
                 try:
                     build_vs_poster_square(iso1, label1, iso2, label2, out_path, size=1024)
+                    built_vs = True
                 except Exception as e:
                     print(f"Flag VS failed for {title_for_logo}: {e}")
-                    h = hashlib.sha1(title_for_logo.lower().encode("utf-8")).hexdigest()[:10]
-                    filename = f"fallback-{h}.png"
-                    out_path = os.path.join(LOGO_DIR, filename)
-                    if FORCE_REGEN_FALLBACK or not os.path.exists(out_path):
-                        build_fallback_title_card(title_for_logo, out_path, size=1024)
-        else:
+            else:
+                built_vs = True
+
+        if not built_vs:
             h = hashlib.sha1(title_for_logo.lower().encode("utf-8")).hexdigest()[:10]
             filename = f"fallback-{h}.png"
             out_path = os.path.join(LOGO_DIR, filename)
             if FORCE_REGEN_FALLBACK or not os.path.exists(out_path):
                 build_fallback_title_card(title_for_logo, out_path, size=1024)
 
+        used_logos.add(filename)
         if os.path.exists(out_path):
             print(f"LOGO READY: {out_path} ({os.path.getsize(out_path)} bytes)")
 
@@ -617,6 +638,9 @@ def main() -> None:
         updated_meta = LOGO_RE.sub(f'tvg-logo="{new_url}"', item["meta"])
         out_lines.append(f"{updated_meta},{item['raw_title']}")
         out_lines.append(item["url"])
+
+    if CLEANUP_UNUSED_LOGOS:
+        cleanup_unused_logos(used_logos)
 
     with open(OUTPUT_FILE, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(out_lines) + "\n")
