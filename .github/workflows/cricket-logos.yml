@@ -30,7 +30,6 @@ jobs:
           SOURCE_M3U_URL: "https://raw.githubusercontent.com/poonamchouhan54/Livesx/refs/heads/main/combined_events.m3u"
           OUTPUT_FILE: "cricket_live.m3u"
           RAW_LOGO_BASE: "https://raw.githubusercontent.com/${{ github.repository }}/main/logos"
-          CHECKER_WORKER_URL: "https://checking-recipe-59e3.prtstream.workers.dev/"
           STREAM_REFERER: "https://tvope.com/"
           STREAM_ORIGIN: "https://tvope.com"
           MAX_WORKERS: "10"
