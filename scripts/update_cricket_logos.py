@@ -203,77 +203,197 @@ def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size:
     return font, draw.textbbox((0, 0), text, font=font)
 
 
-def draw_cricket_badge(draw: ImageDraw.ImageDraw, cx: int, cy: int, size: int):
-    r = int(size * 0.065)
-    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(215, 38, 56, 255), outline=(255, 255, 255, 240), width=4)
-    draw.arc((cx - r + 8, cy - r + 4, cx + r - 8, cy + r - 4), start=25, end=155, fill=(255, 230, 230, 255), width=3)
+def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
+    """Draws a tilted wooden cricket bat + red ball with a white sticker outline."""
+    pad = int(size * 0.03)
+    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
 
-    pill_w, pill_h = int(size * 0.34), int(size * 0.072)
+    cx, cy = size // 2, int(size * 0.48)
+
+    bat_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(bat_layer)
+
+    handle_w = int(size * 0.065)
+    handle_h = int(size * 0.21)
+    blade_w = int(size * 0.165)
+    blade_h = int(size * 0.34)
+
+    hx0 = cx - handle_w // 2
+    hy0 = cy - int(size * 0.34)
+    bd.rounded_rectangle(
+        (hx0, hy0, hx0 + handle_w, hy0 + handle_h),
+        radius=14,
+        fill=(176, 142, 104, 255),
+        outline=(36, 28, 22, 255),
+        width=6,
+    )
+
+    for gy in range(hy0 + 18, hy0 + handle_h - 14, 20):
+        bd.line((hx0 + 4, gy, hx0 + handle_w - 4, gy + 6), fill=(112, 86, 60, 255), width=5)
+
+    bx0 = cx - blade_w // 2
+    by0 = hy0 + handle_h - 12
+    bd.polygon(
+        [
+            (hx0 - 8, by0 + 14),
+            (bx0, by0 + 42),
+            (bx0, by0 + blade_h - 26),
+            (bx0 + 24, by0 + blade_h),
+            (bx0 + blade_w - 24, by0 + blade_h),
+            (bx0 + blade_w, by0 + blade_h - 26),
+            (bx0 + blade_w, by0 + 42),
+            (hx0 + handle_w + 8, by0 + 14),
+        ],
+        fill=(222, 184, 132, 255),
+        outline=(36, 28, 22, 255),
+    )
+    bd.line((cx, by0 + 10, cx, by0 + blade_h - 14), fill=(184, 140, 88, 255), width=6)
+
+    bat_rot = bat_layer.rotate(-36, resample=Image.Resampling.BICUBIC, center=(cx, cy))
+
+    alpha = bat_rot.split()[-1]
+    sticker_w = max(12, int(size * 0.022))
+    dilated = alpha.filter(ImageFilter.MaxFilter(sticker_w * 2 + 1))
+    sticker = Image.new("RGBA", (size, size), (248, 250, 255, 255))
+    sticker.putalpha(dilated)
+
+    layer = Image.alpha_composite(layer, sticker)
+    layer = Image.alpha_composite(layer, bat_rot)
+
+    br = int(size * 0.115)
+    bcx = cx + int(size * 0.105)
+    bcy = cy + int(size * 0.115)
+
+    d.ellipse((bcx - br - 14, bcy - br - 14, bcx + br + 14, bcy + br + 14), fill=(248, 250, 255, 255))
+    d.ellipse((bcx - br, bcy - br, bcx + br, bcy + br), fill=(196, 32, 48, 255), outline=(28, 20, 24, 255), width=6)
+    d.ellipse((bcx - br + 22, bcy - br + 18, bcx - 4, bcy - 10), fill=(255, 165, 165, 120))
+    d.arc((bcx - br + 10, bcy - br + 6, bcx + br - 10, bcy + br - 6), start=28, end=148, fill=(255, 235, 235, 235), width=5)
+    d.arc((bcx - br + 16, bcy - br + 14, bcx + br - 4, bcy + br - 2), start=28, end=148, fill=(255, 210, 210, 180), width=3)
+
+    return layer.crop((pad, pad, size - pad, size - pad))
+
+
+def draw_cricket_badge(draw: ImageDraw.ImageDraw, canvas: Image.Image, cx: int, cy: int, size: int):
+    r = int(size * 0.185)
+    ring_pad = 10
+    draw.ellipse(
+        (cx - r - ring_pad, cy - r - ring_pad, cx + r + ring_pad, cy + r + ring_pad),
+        fill=(248, 250, 255, 255),
+    )
+    draw.ellipse(
+        (cx - r, cy - r, cx + r, cy + r),
+        fill=(212, 36, 52, 255),
+        outline=(214, 178, 86, 255),
+        width=8,
+    )
+
+    sticker = _draw_bat_and_ball_sticker(int(size * 0.56))
+    sx = cx - sticker.width // 2
+    sy = cy - sticker.height // 2 + int(size * 0.01)
+    canvas.paste(sticker, (sx, sy), sticker)
+
+    pill_w, pill_h = int(size * 0.40), int(size * 0.078)
     px0 = cx - pill_w // 2
-    py0 = cy + r + int(size * 0.025)
+    py0 = cy + r + int(size * 0.065)
     draw.rounded_rectangle(
         (px0, py0, px0 + pill_w, py0 + pill_h),
         radius=pill_h // 2,
-        fill=(11, 12, 16, 220),
-        outline=(255, 204, 0, 255),
-        width=3,
+        fill=(12, 14, 20, 240),
+        outline=(240, 196, 64, 255),
+        width=4,
     )
-    font = load_bold_font(int(pill_h * 0.52))
-    text = "CRICKET"
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    draw.text((px0 + (pill_w - tw) / 2, py0 + (pill_h - th) / 2 - 2), text, fill=(255, 204, 0, 255), font=font)
+
+    live_w = int(pill_w * 0.31)
+    live_pad = 10
+    lx0, ly0 = px0 + live_pad, py0 + live_pad
+    lx1, ly1 = px0 + live_w, py0 + pill_h - live_pad
+    draw.rounded_rectangle((lx0, ly0, lx1, ly1), radius=(ly1 - ly0) // 2, fill=(216, 34, 48, 255))
+
+    dot_r = max(5, int((ly1 - ly0) * 0.20))
+    dot_cx = lx0 + int((lx1 - lx0) * 0.22)
+    dot_cy = (ly0 + ly1) // 2
+    draw.ellipse((dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r), fill=(255, 255, 255, 255))
+
+    live_font = load_bold_font(int((ly1 - ly0) * 0.58))
+    lb = draw.textbbox((0, 0), "LIVE", font=live_font)
+    draw.text(
+        (dot_cx + dot_r + 10, (ly0 + ly1 - (lb[3] - lb[1])) / 2 - 2),
+        "LIVE",
+        fill=(255, 255, 255, 255),
+        font=live_font,
+    )
+
+    cricket_font = load_bold_font(int(pill_h * 0.46))
+    cb = draw.textbbox((0, 0), "CRICKET", font=cricket_font)
+    rem_cx = (lx1 + (px0 + pill_w)) / 2
+    draw.text(
+        (rem_cx - (cb[2] - cb[0]) / 2, py0 + (pill_h - (cb[3] - cb[1])) / 2 - 2),
+        "CRICKET",
+        fill=(255, 206, 26, 255),
+        font=cricket_font,
+    )
 
 
-def wrap_lines(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w: int, max_lines: int = 3):
-    words = text.split()
-    if not words:
-        return [text]
-    lines = []
-    cur = words[0]
-    for w in words[1:]:
-        test = f"{cur} {w}"
-        bbox = draw.textbbox((0, 0), test, font=font)
-        if (bbox[2] - bbox[0]) <= max_w:
-            cur = test
-        else:
-            lines.append(cur)
-            cur = w
-            if len(lines) == max_lines - 1:
-                break
-    lines.append(cur)
-    return lines[:max_lines]
+def _format_single_line_vs(title: str) -> tuple[str, str | None, str]:
+    clean = re.sub(r"\s+", " ", title).strip().upper()
+    m = re.match(r"^(.+?)\s+(?:VS\.?|V|-|–|—|@)\s+(.+)$", clean)
+    if m:
+        return m.group(1).strip(), "VS", m.group(2).strip()
+    return clean, None, ""
 
 
 def build_fallback_title_card(title: str, out_file: str, size: int = 1024):
     canvas = make_radial_bg(size)
     draw = ImageDraw.Draw(canvas)
 
-    pad = int(size * 0.05)
-    draw.rounded_rectangle((pad, pad, size - pad, size - pad), radius=44, outline=(255, 255, 255, 65), width=4)
-    draw_cricket_badge(draw, size // 2, int(size * 0.24), size)
+    pad = int(size * 0.048)
+    draw.rounded_rectangle(
+        (pad, pad, size - pad, size - pad),
+        radius=48,
+        outline=(214, 184, 112, 210),
+        width=5,
+    )
 
-    clean_title = re.sub(r"\s+", " ", title).strip().upper()
-    max_w = int(size * 0.80)
+    draw_cricket_badge(draw, canvas, size // 2, int(size * 0.36), size)
 
-    chosen_font = load_bold_font(76)
-    lines = [clean_title]
-    for fsize in range(88, 34, -4):
-        font = load_bold_font(fsize)
-        wrapped = wrap_lines(draw, clean_title, font, max_w, max_lines=3)
-        if all((draw.textbbox((0, 0), ln, font=font)[2] - draw.textbbox((0, 0), ln, font=font)[0]) <= max_w for ln in wrapped):
-            chosen_font = font
-            lines = wrapped
-            break
+    left, vs_tok, right = _format_single_line_vs(title)
+    max_w = int(size * 0.86)
+    base_y = int(size * 0.80)
 
-    line_h = int(chosen_font.size * 1.28)
-    start_y = int(size * 0.56) - (line_h * len(lines)) // 2
-    for idx, ln in enumerate(lines):
-        bbox = draw.textbbox((0, 0), ln, font=chosen_font)
+    if vs_tok:
+        sep = f" {vs_tok} "
+        full_text = f"{left}{sep}{right}"
+        font, _ = fit_text_width(draw, full_text, max_w, start_size=56, min_size=24)
+
+        b_left = draw.textbbox((0, 0), left, font=font)
+        b_vs = draw.textbbox((0, 0), sep, font=font)
+        b_right = draw.textbbox((0, 0), right, font=font)
+
+        w_left = b_left[2] - b_left[0]
+        w_vs = b_vs[2] - b_vs[0]
+        w_right = b_right[2] - b_right[0]
+        total_w = w_left + w_vs + w_right
+
+        x = (size - total_w) // 2
+        y = base_y - (b_left[3] - b_left[1]) // 2
+
+        draw.text((x + 3, y + 4), left, fill=(8, 16, 32, 190), font=font)
+        draw.text((x, y), left, fill=(248, 250, 255, 255), font=font)
+
+        vx = x + w_left
+        draw.text((vx + 2, y + 3), vs_tok, fill=(8, 16, 32, 190), font=font)
+        draw.text((vx + (w_vs - (b_vs[2] - b_vs[0])) // 2, y), vs_tok, fill=(242, 194, 62, 255), font=font)
+
+        rx = x + w_left + w_vs
+        draw.text((rx + 3, y + 4), right, fill=(8, 16, 32, 190), font=font)
+        draw.text((rx, y), right, fill=(248, 250, 255, 255), font=font)
+    else:
+        font, bbox = fit_text_width(draw, left, max_w, start_size=58, min_size=24)
         x = (size - (bbox[2] - bbox[0])) // 2
-        y = start_y + idx * line_h
-        draw.text((x + 3, y + 4), ln, fill=(8, 16, 32, 180), font=chosen_font)
-        draw.text((x, y), ln, fill=(245, 248, 255, 255), font=chosen_font)
+        y = base_y - (bbox[3] - bbox[1]) // 2
+        draw.text((x + 3, y + 4), left, fill=(8, 16, 32, 190), font=font)
+        draw.text((x, y), left, fill=(248, 250, 255, 255), font=font)
 
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     canvas.save(out_file)
