@@ -27,13 +27,24 @@ jobs:
 
       - name: Run updater
         env:
+          SOURCE_M3U_URL: "https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/main/combined_events.m3u"
+          OUTPUT_FILE: "cricket_live.m3u"
           RAW_LOGO_BASE: "https://raw.githubusercontent.com/${{ github.repository }}/main/logos"
+          CHECKER_WORKER_URL: "https://checking-recipe-59e3.prtstream.workers.dev/"
+          STREAM_REFERER: "https://tvope.com/"
+          STREAM_ORIGIN: "https://tvope.com"
+          MAX_WORKERS: "10"
+          CHECK_LIVE: "true"
+          DEDUP_BY_TITLE: "false"
+          KEEP_ORIGINAL_TITLE: "true"
         run: python3 scripts/update_cricket_logos.py
 
       - name: Commit changes
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add combined_events.m3u logos/
-          git diff --staged --quiet || git commit -m "Update cricket VS flag logos in M3U"
+          git add cricket_live.m3u logos/
+          git diff --staged --quiet && exit 0
+          git commit -m "Update cricket LIVE playlist and VS logos"
+          git pull --rebase origin main || true
           git push
