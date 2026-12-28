@@ -3,6 +3,7 @@ import io
 import math
 import os
 import re
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -58,6 +59,26 @@ LOGO_RE = re.compile(
 def write_empty_m3u() -> None:
     with open(OUTPUT_FILE, "w", encoding="utf-8", newline="\n") as f:
         f.write("#EXTM3U\n")
+
+
+def fetch_source_m3u(url: str, retries: int = 4) -> str:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Android 14; Mobile; rv:120.0) Gecko/120.0 Firefox/120.0",
+        "Cache-Control": "no-cache",
+    }
+    last_err = None
+    for attempt in range(retries):
+        try:
+            resp = requests.get(url, headers=headers, timeout=30)
+            if resp.status_code in (429, 500, 502, 503, 504):
+                raise requests.HTTPError(f"{resp.status_code} Server Error", response=resp)
+            resp.raise_for_status()
+            return resp.text
+        except Exception as e:
+            last_err = e
+            if attempt < retries - 1:
+                time.sleep(3 * (2 ** attempt))
+    raise RuntimeError(f"Source fetch failed after {retries} tries: {last_err}")
 
 
 def normalize_m3u_lines(m3u_text: str) -> list[str]:
@@ -406,18 +427,16 @@ def parse_cricket_entries(m3u_text: str):
 
 def main() -> None:
     try:
-        resp = requests.get(SOURCE_M3U_URL, timeout=30)
-        resp.raise_for_status()
-        entries = parse_cricket_entries(resp.text)
+        raw_m3u = fetch_source_m3u(SOURCE_M3U_URL)
+        entries = parse_cricket_entries(raw_m3u)
     except Exception as e:
-        print(f"Source fetch failed: {e} -> emptying {OUTPUT_FILE}")
-        write_empty_m3u()
+        print(f"{e} -> keeping existing {OUTPUT_FILE}")
         return
 
     print(f"Cricket entries found: {len(entries)}")
     if not entries:
         write_empty_m3u()
-        print(f"No cricket channels -> emptied {OUTPUT_FILE}")
+        print(f"No cricket channels in source -> emptied {OUTPUT_FILE}")
         return
 
     if CHECK_LIVE:
@@ -437,8 +456,7 @@ def main() -> None:
     print(f"LIVE cricket entries: {len(live_entries)}")
 
     if not live_entries:
-        write_empty_m3u()
-        print(f"No LIVE cricket channels -> emptied {OUTPUT_FILE}")
+        print(f"Cricket channels exist in source, but 0 LIVE -> keeping existing {OUTPUT_FILE}")
         return
 
     out_lines = ["#EXTM3U"]
