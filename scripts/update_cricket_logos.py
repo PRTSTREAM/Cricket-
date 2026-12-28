@@ -21,10 +21,6 @@ RAW_LOGO_BASE = os.getenv(
     "https://raw.githubusercontent.com/poonamchouhan54/Livesx/main/logos",
 )
 
-CHECKER_WORKER_URL = os.getenv(
-    "CHECKER_WORKER_URL",
-    "https://checking-recipe-59e3.prtstream.workers.dev/",
-)
 STREAM_REFERER = os.getenv("STREAM_REFERER", "https://tvope.com/")
 STREAM_ORIGIN = os.getenv("STREAM_ORIGIN", "https://tvope.com")
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
@@ -309,19 +305,66 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
     canvas.save(out_file)
 
 
-def check_url_live(stream_url: str) -> bool:
-    base = CHECKER_WORKER_URL.rstrip("/") + "/"
-    check_url = (
-        f"{base}?url={urllib.parse.quote(stream_url, safe='')}"
-        f"&ref={urllib.parse.quote(STREAM_REFERER, safe=':/')}"
-        f"&origin={urllib.parse.quote(STREAM_ORIGIN, safe=':/')}"
-    )
-    try:
-        resp = requests.get(check_url, timeout=18)
-        if resp.status_code != 200:
+def _resolve_url(base_url: str, ref: str) -> str:
+    return urllib.parse.urljoin(base_url, ref.strip())
+
+
+def _fetch_text(url: str, headers: dict[str, str], timeout: int = 12):
+    r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+    r.raise_for_status()
+    return r.text, r.url
+
+
+def _probe_m3u8_once(stream_url: str, headers: dict[str, str]) -> bool:
+    text, final_url = _fetch_text(stream_url, headers=headers, timeout=12)
+    low = text.lstrip().lower()
+    if low.startswith("<!doctype") or low.startswith("<html") or low.startswith("{"):
+        return False
+    if "#extm3u" not in low:
+        return False
+
+    if "#ext-x-stream-inf" in low:
+        variant_url = None
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        for i, ln in enumerate(lines):
+            if ln.startswith("#EXT-X-STREAM-INF") and i + 1 < len(lines):
+                variant_url = _resolve_url(final_url, lines[i + 1])
+                break
+        if not variant_url:
             return False
-        data = resp.json()
-        return bool(data.get("ok") is True and str(data.get("status", "")).upper() == "LIVE")
+        text, final_url = _fetch_text(variant_url, headers=headers, timeout=12)
+        low = text.lstrip().lower()
+        if "#extm3u" not in low:
+            return False
+
+    segment_url = None
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        segment_url = _resolve_url(final_url, s)
+        break
+
+    if not segment_url:
+        return False
+
+    seg_headers = dict(headers)
+    seg_headers["Range"] = "bytes=0-1024"
+    seg_resp = requests.get(segment_url, headers=seg_headers, timeout=12, allow_redirects=True)
+    return seg_resp.status_code in (200, 206) and len(seg_resp.content) > 0
+
+
+def check_url_live(stream_url: str) -> bool:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Android 14; Mobile; rv:120.0) Gecko/120.0 Firefox/120.0",
+        "Referer": STREAM_REFERER,
+        "Origin": STREAM_ORIGIN,
+        "Accept": "*/*",
+    }
+    try:
+        if not _probe_m3u8_once(stream_url, headers):
+            return False
+        return _probe_m3u8_once(stream_url, headers)
     except Exception:
         return False
 
