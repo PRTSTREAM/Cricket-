@@ -62,6 +62,15 @@ GRADIENT_PALETTES = [
     ((18, 132, 178), (10, 32, 48), (140, 235, 255, 235), (255, 182, 72)),
 ]
 
+# Split-stadium themes: (left_glow, left_dark, right_glow, right_dark, vs_gold, vs_blue, border_rgba)
+STADIUM_THEMES = [
+    ((245, 132, 34), (42, 18, 7), (28, 132, 225), (8, 24, 48), (255, 204, 68), (118, 208, 255), (255, 210, 110, 210)),
+    ((229, 9, 20), (46, 8, 14), (14, 165, 233), (8, 26, 46), (255, 220, 72), (125, 228, 255), (255, 180, 120, 210)),
+    ((234, 179, 8), (44, 30, 6), (124, 58, 237), (22, 10, 48), (255, 230, 96), (192, 152, 255), (255, 224, 130, 210)),
+    ((16, 185, 129), (8, 36, 30), (239, 68, 68), (44, 10, 16), (255, 214, 72), (134, 255, 220), (165, 245, 220, 210)),
+    ((249, 115, 22), (45, 16, 8), (59, 130, 246), (10, 20, 52), (255, 218, 84), (147, 197, 253), (255, 204, 128, 210)),
+]
+
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -120,7 +129,7 @@ def extract_teams(title: str):
         flags=re.I,
     )
     m = re.search(
-        r"([a-zA-Z .'-]{2,25}?)\s+(?:vs?\.?|v|@|-|–|—)\s+([a-zA-Z .'-]{2,25})(?:\s|$|:|\|)",
+        r"([a-zA-Z0-9 .&'/-]{2,32}?)\s+(?:vs?\.?|v|@|-|–|—)\s+([a-zA-Z0-9 .&'/-]{2,32})(?:\s|$|:|\|)",
         cleaned,
         flags=re.I,
     )
@@ -128,6 +137,8 @@ def extract_teams(title: str):
         return None
     t1 = re.sub(r"\s+", " ", m.group(1)).strip().lower()
     t2 = re.sub(r"\s+", " ", m.group(2)).strip().lower()
+    if not t1 or not t2:
+        return None
     return t1, t2
 
 
@@ -191,16 +202,146 @@ def make_radial_bg(size: int, seed_key: str = "default"):
             )
 
     bg = img.resize((size, size), Image.Resampling.BICUBIC).filter(ImageFilter.GaussianBlur(radius=6))
-
-    sheen = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(sheen)
-    sd.polygon(
-        [(0, 0), (int(size * 0.55), 0), (int(size * 0.18), size), (0, size)],
-        fill=(255, 255, 255, 22),
-    )
-    sheen = sheen.filter(ImageFilter.GaussianBlur(radius=28))
-    bg = Image.alpha_composite(bg, sheen)
     return bg, border_rgba, accent_rgb
+
+
+def make_split_stadium_bg(size: int, seed_key: str = "stadium"):
+    """Random/seeded split-stadium background inspired by the reference VS image."""
+    digest = hashlib.sha1(seed_key.encode("utf-8")).digest()
+    theme = STADIUM_THEMES[int.from_bytes(digest[:4], "big") % len(STADIUM_THEMES)]
+    left_glow, left_dark, right_glow, right_dark, vs_gold, vs_blue, border_rgba = theme
+
+    # Optionally swap left/right sides deterministically for variety
+    if digest[4] % 2 == 1:
+        left_glow, right_glow = right_glow, left_glow
+        left_dark, right_dark = right_dark, left_dark
+
+    mid_x = size // 2
+    bg = Image.new("RGBA", (size, size), (10, 14, 22, 255))
+
+    # Left & right vertical gradients
+    left_col = Image.new("RGBA", (mid_x, size))
+    right_col = Image.new("RGBA", (size - mid_x, size))
+    ld = ImageDraw.Draw(left_col)
+    rd = ImageDraw.Draw(right_col)
+    for y in range(size):
+        t = y / max(1, size - 1)
+        lc = tuple(int(left_glow[i] * (1 - t) + left_dark[i] * t) for i in range(3)) + (255,)
+        rc = tuple(int(right_glow[i] * (1 - t) + right_dark[i] * t) for i in range(3)) + (255,)
+        ld.line((0, y, mid_x, y), fill=lc)
+        rd.line((0, y, size - mid_x, y), fill=rc)
+
+    bg.paste(left_col, (0, 0))
+    bg.paste(right_col, (mid_x, 0))
+
+    # Stadium bowl perspective lines + floodlight towers
+    stadium = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(stadium)
+
+    # Tiered stands arcs
+    for r_idx in range(5):
+        inset = 30 + r_idx * 34
+        alpha = 42 - r_idx * 6
+        sd.arc(
+            (-size * 0.18 + inset, size * 0.12 + inset, size * 1.18 - inset, size * 1.15 - inset),
+            start=195,
+            end=345,
+            fill=(255, 255, 255, max(12, alpha)),
+            width=4,
+        )
+
+    # Pitch / turf lines at bottom
+    horizon_y = int(size * 0.66)
+    for k in range(-6, 7):
+        top_x = mid_x + k * 26
+        bot_x = mid_x + k * 125
+        sd.line((top_x, horizon_y, bot_x, size), fill=(255, 245, 220, 28), width=2)
+
+    # Floodlight grids on both sides
+    tower_positions = [
+        (int(size * 0.14), int(size * 0.24), -18),
+        (int(size * 0.30), int(size * 0.16), -10),
+        (int(size * 0.70), int(size * 0.16), 10),
+        (int(size * 0.86), int(size * 0.24), 18),
+    ]
+    for tx, ty, angle in tower_positions:
+        panel = Image.new("RGBA", (170, 86), (0, 0, 0, 0))
+        pd = ImageDraw.Draw(panel)
+        pd.rounded_rectangle((4, 4, 166, 82), radius=10, fill=(20, 24, 34, 210), outline=(255, 255, 255, 90), width=2)
+        for gy in range(14, 74, 16):
+            for gx in range(14, 158, 18):
+                pd.rectangle((gx, gy, gx + 11, gy + 10), fill=(255, 250, 232, 235))
+        rot = panel.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+        stadium.paste(rot, (tx - rot.width // 2, ty - rot.height // 2), rot)
+
+        # Light beam cone
+        beam = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        bd = ImageDraw.Draw(beam)
+        glow_col = left_glow if tx < mid_x else right_glow
+        bd.polygon(
+            [(tx, ty + 24), (tx - 160, size), (tx + 160, size)],
+            fill=(*glow_col, 34),
+        )
+        beam = beam.filter(ImageFilter.GaussianBlur(radius=36))
+        stadium = Image.alpha_composite(stadium, beam)
+
+    # Center vertical split seam & glow
+    seam = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    smd = ImageDraw.Draw(seam)
+    smd.line((mid_x, 0, mid_x, size), fill=(255, 255, 255, 70), width=4)
+    smd.ellipse((mid_x - 190, size // 2 - 190, mid_x + 190, size // 2 + 190), fill=(255, 245, 220, 48))
+    seam = seam.filter(ImageFilter.GaussianBlur(radius=18))
+
+    # Dark vignette for crisp readable typography
+    vignette = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    vd = ImageDraw.Draw(vignette)
+    vd.rectangle((0, 0, size, size), fill=(6, 10, 18, 95))
+    vd.rectangle((0, int(size * 0.56), size, size), fill=(5, 8, 15, 130))
+
+    bg = Image.alpha_composite(bg, stadium)
+    bg = Image.alpha_composite(bg, seam)
+    bg = Image.alpha_composite(bg, vignette)
+    return bg, border_rgba, vs_gold, vs_blue
+
+
+def draw_center_vs_shield(canvas: Image.Image, cx: int, cy: int, radius: int, gold_rgb, blue_rgb):
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
+    pts = [
+        (cx, cy - radius),
+        (cx + int(radius * 0.92), cy - int(radius * 0.55)),
+        (cx + int(radius * 0.78), cy + int(radius * 0.35)),
+        (cx, cy + int(radius * 1.05)),
+        (cx - int(radius * 0.78), cy + int(radius * 0.35)),
+        (cx - int(radius * 0.92), cy - int(radius * 0.55)),
+    ]
+
+    glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(glow).polygon(pts, fill=(255, 220, 120, 90))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=22))
+    layer = Image.alpha_composite(layer, glow)
+
+    d = ImageDraw.Draw(layer)
+    d.polygon(pts, fill=(16, 24, 38, 245), outline=(235, 242, 250, 255))
+    inner_pts = [
+        (cx, cy - int(radius * 0.84)),
+        (cx + int(radius * 0.76), cy - int(radius * 0.44)),
+        (cx + int(radius * 0.64), cy + int(radius * 0.28)),
+        (cx, cy + int(radius * 0.88)),
+        (cx - int(radius * 0.64), cy + int(radius * 0.28)),
+        (cx - int(radius * 0.76), cy - int(radius * 0.44)),
+    ]
+    d.polygon(inner_pts, fill=(24, 34, 52, 255), outline=gold_rgb)
+
+    font = load_bold_font(int(radius * 0.76))
+    bb = d.textbbox((0, 0), "VS", font=font)
+    tx = cx - (bb[2] - bb[0]) // 2
+    ty = cy - (bb[3] - bb[1]) // 2 - 4
+    d.text((tx + 3, ty + 4), "VS", fill=(0, 0, 0, 220), font=font)
+    d.text((tx, ty), "VS", fill=gold_rgb, font=font)
+
+    canvas.paste(layer, (0, 0), layer)
 
 
 def fetch_flag(iso: str) -> Image.Image:
@@ -255,242 +396,105 @@ def fit_text_width(draw: ImageDraw.ImageDraw, text: str, max_w: int, start_size:
     return font, draw.textbbox((0, 0), text, font=font)
 
 
-def _draw_bat_and_ball_sticker(size: int) -> Image.Image:
-    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-
-    cx, cy = int(size * 0.48), int(size * 0.47)
-
-    bat_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(bat_layer)
-
-    handle_w = int(size * 0.068)
-    handle_h = int(size * 0.21)
-    blade_w = int(size * 0.175)
-    blade_h = int(size * 0.34)
-
-    hx0 = cx - handle_w // 2
-    hy0 = cy - int(size * 0.33)
-    bd.rounded_rectangle(
-        (hx0, hy0, hx0 + handle_w, hy0 + handle_h),
-        radius=14,
-        fill=(176, 142, 104, 255),
-        outline=(36, 28, 22, 255),
-        width=6,
-    )
-
-    for gy in range(hy0 + 18, hy0 + handle_h - 14, 22):
-        bd.line((hx0 + 4, gy, hx0 + handle_w - 4, gy + 6), fill=(112, 86, 60, 255), width=5)
-
-    bx0 = cx - blade_w // 2
-    by0 = hy0 + handle_h - 12
-    bd.polygon(
-        [
-            (hx0 - 8, by0 + 14),
-            (bx0, by0 + 42),
-            (bx0, by0 + blade_h - 26),
-            (bx0 + 24, by0 + blade_h),
-            (bx0 + blade_w - 24, by0 + blade_h),
-            (bx0 + blade_w, by0 + blade_h - 26),
-            (bx0 + blade_w, by0 + 42),
-            (hx0 + handle_w + 8, by0 + 14),
-        ],
-        fill=(222, 184, 132, 255),
-        outline=(36, 28, 22, 255),
-    )
-    bd.line((cx, by0 + 10, cx, by0 + blade_h - 14), fill=(184, 140, 88, 255), width=6)
-
-    bat_rot = bat_layer.rotate(-36, resample=Image.Resampling.BICUBIC, center=(cx, cy))
-
-    alpha = bat_rot.split()[-1]
-    sticker_w = max(12, int(size * 0.022))
-    dilated = alpha.filter(ImageFilter.MaxFilter(sticker_w * 2 + 1))
-    sticker = Image.new("RGBA", (size, size), (248, 250, 255, 255))
-    sticker.putalpha(dilated)
-
-    layer = Image.alpha_composite(layer, sticker)
-    layer = Image.alpha_composite(layer, bat_rot)
-
-    br = int(size * 0.125)
-    bcx = int(size * 0.65)
-    bcy = int(size * 0.66)
-
-    d.ellipse((bcx - br - 14, bcy - br - 14, bcx + br + 14, bcy + br + 14), fill=(248, 250, 255, 255))
-    d.ellipse((bcx - br, bcy - br, bcx + br, bcy + br), fill=(204, 34, 50, 255), outline=(28, 20, 24, 255), width=6)
-    d.ellipse((bcx - br + 22, bcy - br + 18, bcx - 4, bcy - 10), fill=(255, 175, 175, 140))
-    d.arc((bcx - br + 10, bcy - br + 6, bcx + br - 10, bcy + br - 6), start=28, end=148, fill=(255, 235, 235, 240), width=5)
-    d.arc((bcx - br + 16, bcy - br + 14, bcx + br - 4, bcy + br - 2), start=28, end=148, fill=(255, 210, 210, 190), width=3)
-
-    return layer
+def _wrap_title_lines(text: str, max_lines: int = 2) -> list[str]:
+    words = re.sub(r"\s+", " ", text).strip().upper().split(" ")
+    if len(words) <= 1 or max_lines == 1:
+        return [" ".join(words)]
+    mid = len(words) // 2
+    l1 = " ".join(words[:mid])
+    l2 = " ".join(words[mid:])
+    return [l1, l2] if l2 else [l1]
 
 
-def draw_cricket_badge(
-    draw: ImageDraw.ImageDraw,
+def _draw_title_box(
     canvas: Image.Image,
-    cx: int,
-    cy: int,
-    size: int,
-    accent_rgb=(255, 206, 26),
-    scale: float = 1.0,
-    with_pill: bool = True,
+    box: tuple[int, int, int, int],
+    title_text: str,
+    border_rgba,
+    accent_rgb,
 ):
-    r = int(size * 0.185 * scale)
-    ring_pad = max(10, int(12 * scale))
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    card = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    cd = ImageDraw.Draw(card)
 
-    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse((cx - r - 34, cy - r - 34, cx + r + 34, cy + r + 34), fill=(*accent_rgb, 65))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=24))
-    canvas.paste(glow, (0, 0), glow)
+    # Soft shadow
+    cd.rounded_rectangle((x0 + 4, y0 + 8, x1 + 4, y1 + 8), radius=34, fill=(4, 8, 16, 170))
+    # Glass dark card
+    cd.rounded_rectangle((x0, y0, x1, y1), radius=34, fill=(10, 16, 28, 215), outline=border_rgba, width=5)
+    # Top accent bar
+    cd.rounded_rectangle((x0 + 28, y0 + 14, x1 - 28, y0 + 24), radius=5, fill=accent_rgb)
 
-    draw.ellipse(
-        (cx - r - ring_pad, cy - r - ring_pad, cx + r + ring_pad, cy + r + ring_pad),
-        fill=(250, 252, 255, 255),
-    )
-    draw.ellipse(
-        (cx - r, cy - r, cx + r, cy + r),
-        fill=(214, 34, 52, 255),
-        outline=accent_rgb,
-        width=max(8, int(10 * scale)),
-    )
+    canvas.paste(card, (0, 0), card)
+    draw = ImageDraw.Draw(canvas)
 
-    sticker = _draw_bat_and_ball_sticker(int(size * 0.66 * scale))
-    sx = cx - sticker.width // 2
-    sy = cy - sticker.height // 2 + int(size * 0.012 * scale)
-    canvas.paste(sticker, (sx, sy), sticker)
+    lines = _wrap_title_lines(title_text, max_lines=2 if len(title_text) > 10 else 1)
+    max_text_w = int(w * 0.88)
 
-    if not with_pill:
-        return
-
-    pill_w = int(size * 0.56 * scale)
-    pill_h = int(size * 0.105 * scale)
-    px0 = cx - pill_w // 2
-    py0 = cy + r + int(size * 0.045 * scale)
-    draw.rounded_rectangle(
-        (px0, py0, px0 + pill_w, py0 + pill_h),
-        radius=pill_h // 2,
-        fill=(12, 14, 20, 245),
-        outline=accent_rgb,
-        width=max(4, int(5 * scale)),
-    )
-
-    live_w = int(pill_w * 0.31)
-    live_pad = max(10, int(12 * scale))
-    lx0, ly0 = px0 + live_pad, py0 + live_pad
-    lx1, ly1 = px0 + live_w, py0 + pill_h - live_pad
-    draw.rounded_rectangle((lx0, ly0, lx1, ly1), radius=(ly1 - ly0) // 2, fill=(216, 34, 48, 255))
-
-    dot_r = max(6, int((ly1 - ly0) * 0.21))
-    dot_cx = lx0 + int((lx1 - lx0) * 0.22)
-    dot_cy = (ly0 + ly1) // 2
-    draw.ellipse((dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r), fill=(255, 255, 255, 255))
-
-    live_font = load_bold_font(int((ly1 - ly0) * 0.58))
-    lb = draw.textbbox((0, 0), "LIVE", font=live_font)
-    draw.text(
-        (dot_cx + dot_r + 12, (ly0 + ly1 - (lb[3] - lb[1])) / 2 - 2),
-        "LIVE",
-        fill=(255, 255, 255, 255),
-        font=live_font,
-    )
-
-    cricket_font = load_bold_font(int(pill_h * 0.46))
-    cb = draw.textbbox((0, 0), "CRICKET", font=cricket_font)
-    rem_cx = (lx1 + (px0 + pill_w)) / 2
-    draw.text(
-        (rem_cx - (cb[2] - cb[0]) / 2, py0 + (pill_h - (cb[3] - cb[1])) / 2 - 2),
-        "CRICKET",
-        fill=accent_rgb,
-        font=cricket_font,
-    )
-
-
-def _split_vs_lines(title: str, max_single_line_chars: int = 20) -> list[tuple[str, str | None, str]]:
-    clean = re.sub(r"\s+", " ", title).strip().upper()
-    m = re.match(r"^(.+?)\s+(?:VS\.?|V|-|–|—|@)\s+(.+)$", clean)
-    if not m:
-        return [(clean, None, "")]
-    left, right = m.group(1).strip(), m.group(2).strip()
-    if len(f"{left} VS {right}") <= max_single_line_chars:
-        return [(left, "VS", right)]
-    return [(left, None, ""), ("VS", None, right)]
+    if len(lines) == 1:
+        font, bbox = fit_text_width(draw, lines[0], max_text_w, start_size=68, min_size=30)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        tx = x0 + (w - tw) // 2
+        ty = y0 + (h - th) // 2 + 4
+        draw.text((tx + 3, ty + 4), lines[0], fill=(0, 0, 0, 210), font=font)
+        draw.text((tx, ty), lines[0], fill=(252, 254, 255, 255), font=font)
+    else:
+        f1, b1 = fit_text_width(draw, lines[0], max_text_w, start_size=54, min_size=26)
+        f2, b2 = fit_text_width(draw, lines[1], max_text_w, start_size=54, min_size=26)
+        h1, h2 = b1[3] - b1[1], b2[3] - b2[1]
+        gap = 12
+        start_y = y0 + (h - (h1 + gap + h2)) // 2 + 6
+        for line, font, bbox, ly in [
+            (lines[0], f1, b1, start_y),
+            (lines[1], f2, b2, start_y + h1 + gap),
+        ]:
+            tw = bbox[2] - bbox[0]
+            tx = x0 + (w - tw) // 2
+            draw.text((tx + 3, ly + 4), line, fill=(0, 0, 0, 210), font=font)
+            draw.text((tx, ly), line, fill=(252, 254, 255, 255), font=font)
 
 
 def build_fallback_title_card(title: str, out_file: str, size: int = 1024):
-    canvas, border_rgba, accent_rgb = make_radial_bg(size, seed_key=title)
+    """Fallback poster when flags are missing: split-stadium BG + both titles in clean boxes."""
+    canvas, border_rgba, vs_gold, vs_blue = make_split_stadium_bg(size, seed_key=title)
     draw = ImageDraw.Draw(canvas)
 
-    pad = int(size * 0.04)
-    draw.rounded_rectangle(
-        (pad, pad, size - pad, size - pad),
-        radius=52,
-        outline=border_rgba,
-        width=6,
-    )
+    pad = int(size * 0.035)
+    draw.rounded_rectangle((pad, pad, size - pad, size - pad), radius=48, outline=border_rgba, width=6)
 
-    draw_cricket_badge(draw, canvas, size // 2, int(size * 0.30), size, accent_rgb=accent_rgb, scale=1.22, with_pill=True)
+    # Top LIVE CRICKET pill
+    pill_w, pill_h = int(size * 0.38), 66
+    px0 = (size - pill_w) // 2
+    py0 = int(size * 0.08)
+    draw.rounded_rectangle((px0, py0, px0 + pill_w, py0 + pill_h), radius=pill_h // 2, fill=(10, 14, 24, 235), outline=vs_gold, width=4)
+    draw.ellipse((px0 + 22, py0 + 21, px0 + 46, py0 + 45), fill=(229, 9, 20, 255))
+    p_font = load_bold_font(30)
+    pb = draw.textbbox((0, 0), "LIVE CRICKET", font=p_font)
+    draw.text((px0 + 62, py0 + (pill_h - (pb[3] - pb[1])) // 2 - 3), "LIVE CRICKET", fill=(255, 255, 255, 255), font=p_font)
 
-    lines = _split_vs_lines(title, max_single_line_chars=20)
-    max_w = int(size * 0.90)
+    teams = extract_teams(title)
+    if teams:
+        t1, t2 = teams
+        box_w = int(size * 0.37)
+        box_h = int(size * 0.28)
+        top_y = int(size * 0.37)
+        left_box = (int(size * 0.06), top_y, int(size * 0.06) + box_w, top_y + box_h)
+        right_box = (size - int(size * 0.06) - box_w, top_y, size - int(size * 0.06), top_y + box_h)
 
-    if len(lines) == 1:
-        left, vs_tok, right = lines[0]
-        base_y = int(size * 0.85)
-        if vs_tok:
-            gap = int(size * 0.022)
-            font, _ = fit_text_width(draw, f"{left}  {vs_tok}  {right}", max_w, start_size=70, min_size=38)
-            b_l = draw.textbbox((0, 0), left, font=font)
-            b_v = draw.textbbox((0, 0), vs_tok, font=font)
-            b_r = draw.textbbox((0, 0), right, font=font)
-            w_l, w_v, w_r = b_l[2] - b_l[0], b_v[2] - b_v[0], b_r[2] - b_r[0]
-            x = (size - (w_l + gap + w_v + gap + w_r)) // 2
-            y = base_y - (b_l[3] - b_l[1]) // 2
-
-            draw.text((x + 4, y + 5), left, fill=(8, 16, 32, 210), font=font)
-            draw.text((x, y), left, fill=(250, 252, 255, 255), font=font)
-
-            vx = x + w_l + gap
-            draw.text((vx + 3, y + 4), vs_tok, fill=(8, 16, 32, 210), font=font)
-            draw.text((vx, y), vs_tok, fill=accent_rgb, font=font)
-
-            rx = vx + w_v + gap
-            draw.text((rx + 4, y + 5), right, fill=(8, 16, 32, 210), font=font)
-            draw.text((rx, y), right, fill=(250, 252, 255, 255), font=font)
-        else:
-            font, bbox = fit_text_width(draw, left, max_w, start_size=78, min_size=40)
-            x = (size - (bbox[2] - bbox[0])) // 2
-            y = base_y - (bbox[3] - bbox[1]) // 2
-            draw.text((x + 4, y + 5), left, fill=(8, 16, 32, 210), font=font)
-            draw.text((x, y), left, fill=(250, 252, 255, 255), font=font)
+        _draw_title_box(canvas, left_box, t1, border_rgba, vs_gold)
+        _draw_title_box(canvas, right_box, t2, border_rgba, vs_blue)
+        draw_center_vs_shield(canvas, size // 2, top_y + box_h // 2, radius=74, gold_rgb=vs_gold, blue_rgb=vs_blue)
     else:
-        top_txt = lines[0][0]
-        bot_txt = lines[1][2]
-        font_top, b_top = fit_text_width(draw, top_txt, max_w, start_size=84, min_size=44)
-        font_bot, b_bot = fit_text_width(draw, bot_txt, max_w, start_size=78, min_size=42)
+        full_box = (int(size * 0.08), int(size * 0.35), size - int(size * 0.08), int(size * 0.67))
+        _draw_title_box(canvas, full_box, title, border_rgba, vs_gold)
 
-        y1 = int(size * 0.75)
-        y2 = int(size * 0.86)
-
-        x1 = (size - (b_top[2] - b_top[0])) // 2
-        draw.text((x1 + 4, y1 + 5), top_txt, fill=(8, 16, 32, 210), font=font_top)
-        draw.text((x1, y1), top_txt, fill=(250, 252, 255, 255), font=font_top)
-
-        if bot_txt.startswith("VS "):
-            vs_part = "VS "
-            team_part = bot_txt[3:]
-            b_vs = draw.textbbox((0, 0), vs_part, font=font_bot)
-            b_tm = draw.textbbox((0, 0), team_part, font=font_bot)
-            total_w = (b_vs[2] - b_vs[0]) + (b_tm[2] - b_tm[0])
-            x2 = (size - total_w) // 2
-            draw.text((x2 + 3, y2 + 4), "VS", fill=(8, 16, 32, 210), font=font_bot)
-            draw.text((x2, y2), "VS", fill=accent_rgb, font=font_bot)
-            tx = x2 + (b_vs[2] - b_vs[0])
-            draw.text((tx + 4, y2 + 5), team_part, fill=(8, 16, 32, 210), font=font_bot)
-            draw.text((tx, y2), team_part, fill=(250, 252, 255, 255), font=font_bot)
-        else:
-            x2 = (size - (b_bot[2] - b_bot[0])) // 2
-            draw.text((x2 + 4, y2 + 5), bot_txt, fill=(8, 16, 32, 210), font=font_bot)
-            draw.text((x2, y2), bot_txt, fill=(250, 252, 255, 255), font=font_bot)
+    # Bottom match label strip
+    clean_lbl = re.sub(r"\s+", " ", title).strip().upper()
+    s_font, sb = fit_text_width(draw, clean_lbl, int(size * 0.84), start_size=40, min_size=24)
+    sx = (size - (sb[2] - sb[0])) // 2
+    sy = int(size * 0.83)
+    draw.rounded_rectangle((sx - 28, sy - 14, sx + (sb[2] - sb[0]) + 28, sy + (sb[3] - sb[1]) + 16), radius=22, fill=(8, 12, 20, 200))
+    draw.text((sx, sy), clean_lbl, fill=(245, 248, 255, 255), font=s_font)
 
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     canvas.save(out_file)
@@ -502,14 +506,7 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
     draw = ImageDraw.Draw(canvas)
 
     pad = int(size * 0.04)
-    draw.rounded_rectangle(
-        (pad, pad, size - pad, size - pad),
-        radius=52,
-        outline=border_rgba,
-        width=6,
-    )
-
-    draw_cricket_badge(draw, canvas, size // 2, int(size * 0.21), size, accent_rgb=accent_rgb, scale=0.95, with_pill=False)
+    draw.rounded_rectangle((pad, pad, size - pad, size - pad), radius=52, outline=border_rgba, width=6)
 
     f1 = fetch_flag(iso1)
     f2 = fetch_flag(iso2)
@@ -522,7 +519,7 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
     side_margin = int(size * 0.05)
     flag_w = (size - side_margin * 2 - vs_w - gap_vs * 2) // 2
     flag_h = int(flag_w * 0.64)
-    flag_y = int(size * 0.43)
+    flag_y = int(size * 0.36)
 
     card1 = make_rounded_flag_with_shadow(f1, flag_w, flag_h)
     card2 = make_rounded_flag_with_shadow(f2, flag_w, flag_h)
