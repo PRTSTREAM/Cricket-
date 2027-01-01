@@ -34,14 +34,22 @@ jobs:
           STREAM_ORIGIN: "https://tvope.com"
           MAX_WORKERS: "10"
           CHECK_LIVE: "true"
+          FORCE_REGEN_LOGOS: "true"
         run: python3 scripts/update_cricket_logos.py
 
       - name: Commit changes
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add cricket_live.m3u logos/
-          git diff --staged --quiet && exit 0
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          mkdir -p logos
+          git add -A cricket_live.m3u logos/
+
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
           git commit -m "Rewrite cricket_live.m3u and update VS logos"
           git pull --rebase origin main || true
           git push
