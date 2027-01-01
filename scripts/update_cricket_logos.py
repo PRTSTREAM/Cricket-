@@ -167,13 +167,11 @@ def make_radial_bg(size: int, seed_key: str = "default"):
     palette, digest = pick_gradient_palette(seed_key)
     c_inner, c_outer, border_rgba, accent_rgb = palette
 
-    # Slight per-item center shift so even same-palette logos look distinct
     shift_x = ((digest[4] / 255.0) - 0.5) * 0.18
     shift_y = ((digest[5] / 255.0) - 0.5) * 0.14
     cx, cy = size * (0.5 + shift_x), size * (0.36 + shift_y)
     max_r = math.hypot(size * 0.72, size * 0.72)
 
-    # Render gradient at half-res then upscale + blur for fast, silky smooth gradients
     scale = 2
     w = h = size // scale
     img = Image.new("RGBA", (w, h), (*c_outer, 255))
@@ -194,7 +192,6 @@ def make_radial_bg(size: int, seed_key: str = "default"):
 
     bg = img.resize((size, size), Image.Resampling.BICUBIC).filter(ImageFilter.GaussianBlur(radius=6))
 
-    # Subtle diagonal light sheen
     sheen = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     sd = ImageDraw.Draw(sheen)
     sd.polygon(
@@ -340,7 +337,6 @@ def draw_cricket_badge(
     r = int(size * 0.185 * scale)
     ring_pad = max(10, int(12 * scale))
 
-    # Soft glow behind big badge
     glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     gd.ellipse((cx - r - 34, cy - r - 34, cx + r + 34, cy + r + 34), fill=(*accent_rgb, 65))
@@ -432,7 +428,6 @@ def build_fallback_title_card(title: str, out_file: str, size: int = 1024):
         width=6,
     )
 
-    # Bada logo/badge in the center-top
     draw_cricket_badge(draw, canvas, size // 2, int(size * 0.30), size, accent_rgb=accent_rgb, scale=1.22, with_pill=True)
 
     lines = _split_vs_lines(title, max_single_line_chars=20)
@@ -514,7 +509,6 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
         width=6,
     )
 
-    # Bada logo/badge at top
     draw_cricket_badge(draw, canvas, size // 2, int(size * 0.21), size, accent_rgb=accent_rgb, scale=0.95, with_pill=False)
 
     f1 = fetch_flag(iso1)
@@ -558,3 +552,205 @@ def build_vs_poster_square(iso1: str, label1: str, iso2: str, label2: str, out_f
 
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     canvas.save(out_file)
+
+
+def _resolve_url(base_url: str, ref: str) -> str:
+    return urllib.parse.urljoin(base_url, ref.strip())
+
+
+def _fetch_text(url: str, headers: dict[str, str], timeout: int = 12):
+    r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+    r.raise_for_status()
+    return r.text, r.url
+
+
+def _probe_m3u8_once(stream_url: str, headers: dict[str, str]) -> bool:
+    text, final_url = _fetch_text(stream_url, headers=headers, timeout=12)
+    low = text.lstrip().lower()
+    if low.startswith("<!doctype") or low.startswith("<html") or low.startswith("{"):
+        return False
+    if "#extm3u" not in low:
+        return False
+
+    if "#ext-x-stream-inf" in low:
+        variant_url = None
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        for i, ln in enumerate(lines):
+            if ln.startswith("#EXT-X-STREAM-INF") and i + 1 < len(lines):
+                variant_url = _resolve_url(final_url, lines[i + 1])
+                break
+        if not variant_url:
+            return False
+        text, final_url = _fetch_text(variant_url, headers=headers, timeout=12)
+        low = text.lstrip().lower()
+        if "#extm3u" not in low:
+            return False
+
+    segment_url = None
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        segment_url = _resolve_url(final_url, s)
+        break
+
+    if not segment_url:
+        return False
+
+    seg_headers = dict(headers)
+    seg_headers["Range"] = "bytes=0-1024"
+    seg_resp = requests.get(segment_url, headers=seg_headers, timeout=12, allow_redirects=True)
+    return seg_resp.status_code in (200, 206) and len(seg_resp.content) > 0
+
+
+def check_url_live(stream_url: str) -> bool:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Android 14; Mobile; rv:120.0) Gecko/120.0 Firefox/120.0",
+        "Referer": STREAM_REFERER,
+        "Origin": STREAM_ORIGIN,
+        "Accept": "*/*",
+    }
+    try:
+        if not _probe_m3u8_once(stream_url, headers):
+            return False
+        return _probe_m3u8_once(stream_url, headers)
+    except Exception:
+        return False
+
+
+def parse_cricket_entries(m3u_text: str):
+    lines = normalize_m3u_lines(m3u_text)
+    entries = []
+    i = 0
+    if lines and lines[0].strip().startswith("#EXTM3U"):
+        i = 1
+
+    while i < len(lines):
+        line = lines[i].strip()
+        if line.startswith("#EXTINF"):
+            extinf = line
+            urls = []
+            j = i + 1
+            while j < len(lines) and not lines[j].strip().startswith("#EXTINF"):
+                candidate = lines[j].strip()
+                if candidate and not candidate.startswith("#"):
+                    urls.append(candidate)
+                j += 1
+
+            if LOGO_RE.search(extinf) and urls:
+                meta_part, raw_title = (extinf.split(",", 1) + [""])[:2]
+                raw_title = raw_title.strip()
+                clean_title = strip_stream_suffix(raw_title)
+                entries.append({
+                    "meta": meta_part,
+                    "raw_title": raw_title,
+                    "clean_title": clean_title or raw_title,
+                    "url": urls[0],
+                })
+            i = j
+        else:
+            i += 1
+    return entries
+
+
+def cleanup_unused_logos(used_filenames: set[str]) -> None:
+    if not os.path.isdir(LOGO_DIR):
+        return
+    removed = 0
+    for name in os.listdir(LOGO_DIR):
+        path = os.path.join(LOGO_DIR, name)
+        if os.path.isfile(path) and name not in used_filenames:
+            try:
+                os.remove(path)
+                removed += 1
+            except Exception as e:
+                print(f"Failed to remove unused logo {path}: {e}")
+    if removed:
+        print(f"Removed {removed} unused logos from {LOGO_DIR}/")
+
+
+def main() -> None:
+    try:
+        raw_m3u = fetch_source_m3u(SOURCE_M3U_URL)
+        entries = parse_cricket_entries(raw_m3u)
+    except Exception as e:
+        print(f"{e} -> keeping existing {OUTPUT_FILE}")
+        return
+
+    print(f"Cricket entries found: {len(entries)}")
+    if not entries:
+        write_empty_m3u()
+        if CLEANUP_UNUSED_LOGOS:
+            cleanup_unused_logos(set())
+        print(f"No cricket channels in source -> emptied {OUTPUT_FILE}")
+        return
+
+    if CHECK_LIVE:
+        live_map = {}
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = {executor.submit(check_url_live, item["url"]): idx for idx, item in enumerate(entries)}
+            for future in as_completed(futures):
+                idx = futures[future]
+                try:
+                    live_map[idx] = future.result()
+                except Exception:
+                    live_map[idx] = False
+    else:
+        live_map = {idx: True for idx in range(len(entries))}
+
+    live_entries = [item for idx, item in enumerate(entries) if live_map.get(idx, False)]
+    print(f"LIVE cricket entries: {len(live_entries)}")
+
+    if not live_entries:
+        print(f"Cricket channels exist in source, but 0 LIVE -> keeping existing {OUTPUT_FILE}")
+        return
+
+    used_logos: set[str] = set()
+    out_lines = ["#EXTM3U"]
+    for item in live_entries:
+        full_title = item["raw_title"] or item["clean_title"]
+        title_for_logo = item["clean_title"] or full_title
+        teams = extract_teams(title_for_logo)
+        meta1 = resolve_team(teams[0]) if teams else None
+        meta2 = resolve_team(teams[1]) if teams else None
+
+        built_vs = False
+        if meta1 and meta2:
+            iso1, label1 = meta1
+            iso2, label2 = meta2
+            filename = make_unique_logo_filename(full_title, prefix="vs")
+            out_path = os.path.join(LOGO_DIR, filename)
+            if FORCE_REGEN_LOGOS or not os.path.exists(out_path):
+                try:
+                    build_vs_poster_square(iso1, label1, iso2, label2, out_path, size=1024)
+                    built_vs = True
+                except Exception as e:
+                    print(f"Flag VS failed for {full_title}: {e}")
+            else:
+                built_vs = True
+
+        if not built_vs:
+            filename = make_unique_logo_filename(full_title, prefix="fallback")
+            out_path = os.path.join(LOGO_DIR, filename)
+            if FORCE_REGEN_LOGOS or not os.path.exists(out_path):
+                build_fallback_title_card(title_for_logo, out_path, size=1024)
+
+        used_logos.add(filename)
+        if os.path.exists(out_path):
+            print(f"LOGO READY: {out_path} ({os.path.getsize(out_path)} bytes)")
+
+        new_url = f"{RAW_LOGO_BASE}/{urllib.parse.quote(filename)}"
+        updated_meta = LOGO_RE.sub(f'tvg-logo="{new_url}"', item["meta"])
+        out_lines.append(f"{updated_meta},{item['raw_title']}")
+        out_lines.append(item["url"])
+
+    if CLEANUP_UNUSED_LOGOS:
+        cleanup_unused_logos(used_logos)
+
+    with open(OUTPUT_FILE, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out_lines) + "\n")
+    print(f"Rewrote {OUTPUT_FILE} with {len(live_entries)} LIVE cricket channels.")
+
+
+if __name__ == "__main__":
+    main()
