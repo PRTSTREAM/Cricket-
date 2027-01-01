@@ -41,15 +41,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          mkdir -p logos
-          git add -A cricket_live.m3u logos/
-
-          if git diff --staged --quiet; then
-            echo "No changes to commit."
-            exit 0
-          fi
-
+          git add cricket_live.m3u
+          [ -d logos ] && git add logos/ || true
+          git diff --staged --quiet && exit 0
           git commit -m "Rewrite cricket_live.m3u and update VS logos"
           git pull --rebase origin main || true
           git push
